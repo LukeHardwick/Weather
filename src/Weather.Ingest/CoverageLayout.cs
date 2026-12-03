@@ -1,0 +1,26 @@
+using Microsoft.EntityFrameworkCore;
+using Weather.Core;
+using Weather.Data;
+
+namespace Weather.Ingest;
+
+/// <summary>Where a coverage sits on its dataset's grid, as stored in the lookup tables.</summary>
+public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGrid Grid, TileScheme Scheme, CellRange Range)
+{
+    public const string DefaultDatasetCode = "global-deterministic-10km";
+
+    public int TilesPerField => Range.Rows / Scheme.TileNy * (Range.Cols / Scheme.TileNx);
+
+    public static async Task<CoverageLayout> LoadAsync(WeatherDbContext db, string coverageName, CancellationToken ct)
+    {
+        var dataset = await db.Datasets.Include(d => d.Grid).SingleAsync(d => d.Code == DefaultDatasetCode, ct);
+        var schemeRow = await db.TileSchemes.SingleAsync(s => s.GridId == dataset.GridId, ct);
+        var coverage = await db.Coverages.SingleOrDefaultAsync(c => c.DatasetId == dataset.Id && c.Name == coverageName, ct)
+            ?? throw new InvalidOperationException($"No coverage named '{coverageName}' for {DefaultDatasetCode}.");
+        var g = dataset.Grid;
+        var grid = new GlobalGrid(g.Code, g.Nx, g.Ny, g.Lon0, g.Lat0, g.DLon, g.DLat);
+        var scheme = new TileScheme(schemeRow.TileNx, schemeRow.TileNy, schemeRow.BlockSteps);
+        var range = scheme.AlignToTiles(grid.RangeFor(new BoundingBox(coverage.MinLat, coverage.MaxLat, coverage.MinLon, coverage.MaxLon)), grid);
+        return new CoverageLayout(dataset, coverage, grid, scheme, range);
+    }
+}

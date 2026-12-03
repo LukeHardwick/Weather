@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: weather-postgres
+    environment:
+      POSTGRES_DB: weather
+      POSTGRES_USER: weather
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-weather_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    command: >
+      postgres
+        -c shared_buffers=1GB
+        -c max_wal_size=4GB
+        -c default_toast_compression=lz4
+        -c wal_compression=lz4
+        -c checkpoint_timeout=15min
+volumes:
+  pgdata:
