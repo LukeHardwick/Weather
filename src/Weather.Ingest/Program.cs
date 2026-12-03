@@ -9,7 +9,7 @@ using Weather.Data;
 using Weather.Ingest;
 
 // Weather.Ingest ingest <input-dir> [--coverage MissionLand] [--concurrency N] [--max-lead H] [--params a b c]
-// Weather.Ingest verify <input-dir> [--coverage MissionLand] [--files 40]
+// Weather.Ingest verify <input-dir> [--coverage MissionLand] [--files 40] [--max-lead H] [--params a b c]
 // Settings come from appsettings.json, then user secrets (Development), environment variables and the options above.
 
 var inputDir = new Argument<DirectoryInfo>("input-dir") { Description = "Folder of Met Office .nc files (searched recursively)." };
@@ -24,19 +24,7 @@ var sampleFiles = new Option<int>("--files") { Description = "Number of files to
 var ingest = new Command("ingest", "Load local NetCDF files into PostgreSQL.") { inputDir, coverage, concurrency, maxLead, parameters };
 ingest.SetAction(async (result, ct) =>
 {
-    var overrides = new Dictionary<string, string?>
-    {
-        [$"{IngestOptions.Section}:{nameof(IngestOptions.Coverage)}"] = result.GetValue(coverage),
-        [$"{IngestOptions.Section}:{nameof(IngestOptions.Concurrency)}"] = result.GetValue(concurrency)?.ToString(CultureInfo.InvariantCulture),
-        [$"{IngestOptions.Section}:{nameof(IngestOptions.MaxLeadHours)}"] = result.GetValue(maxLead)?.ToString(CultureInfo.InvariantCulture),
-    };
-    var codes = result.GetValue(parameters) ?? [];
-    for (var i = 0; i < codes.Length; i++)
-    {
-        overrides[$"{IngestOptions.Section}:{nameof(IngestOptions.Parameters)}:{i}"] = codes[i];
-    }
-
-    using var host = BuildHost(overrides);
+    using var host = BuildHost(BuildOverrides(result, coverage, concurrency, maxLead, parameters));
     await host.StartAsync(ct); // validates options
     var dir = result.GetValue(inputDir)!.FullName;
     var summaries = await host.Services.GetRequiredService<Ingester>().RunAsync(dir, ct);
@@ -46,13 +34,10 @@ ingest.SetAction(async (result, ct) =>
     return summaries.All(s => s.Status == "complete") ? 0 : 2;
 });
 
-var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, coverage, sampleFiles };
+var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, coverage, sampleFiles, maxLead, parameters };
 verify.SetAction(async (result, ct) =>
 {
-    using var host = BuildHost(new()
-    {
-        [$"{IngestOptions.Section}:{nameof(IngestOptions.Coverage)}"] = result.GetValue(coverage),
-    });
+    using var host = BuildHost(BuildOverrides(result, coverage, null, maxLead, parameters));
     await host.StartAsync(ct);
     var ok = await host.Services.GetRequiredService<Verifier>().RunAsync(result.GetValue(inputDir)!.FullName, result.GetValue(sampleFiles), ct);
     await host.StopAsync(ct);
@@ -60,6 +45,28 @@ verify.SetAction(async (result, ct) =>
 });
 
 return await new RootCommand("Met Office NetCDF to PostgreSQL ingest spike.") { ingest, verify }.Parse(args).InvokeAsync();
+
+static Dictionary<string, string?> BuildOverrides(
+    ParseResult result,
+    Option<string?> coverage,
+    Option<int?>? concurrency,
+    Option<int?> maxLead,
+    Option<string[]> parameters)
+{
+    var overrides = new Dictionary<string, string?>
+    {
+        [$"{IngestOptions.Section}:{nameof(IngestOptions.Coverage)}"] = result.GetValue(coverage),
+        [$"{IngestOptions.Section}:{nameof(IngestOptions.Concurrency)}"] = concurrency is null ? null : result.GetValue(concurrency)?.ToString(CultureInfo.InvariantCulture),
+        [$"{IngestOptions.Section}:{nameof(IngestOptions.MaxLeadHours)}"] = result.GetValue(maxLead)?.ToString(CultureInfo.InvariantCulture),
+    };
+    var codes = result.GetValue(parameters) ?? [];
+    for (var i = 0; i < codes.Length; i++)
+    {
+        overrides[$"{IngestOptions.Section}:{nameof(IngestOptions.Parameters)}:{i}"] = codes[i];
+    }
+
+    return overrides;
+}
 
 static IHost BuildHost(Dictionary<string, string?> overrides)
 {

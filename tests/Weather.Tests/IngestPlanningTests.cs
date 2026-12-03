@@ -1,4 +1,6 @@
+using Npgsql;
 using Weather.Core;
+using Weather.Data;
 using Weather.Ingest;
 
 namespace Weather.Tests;
@@ -71,10 +73,10 @@ public class BlockPlanningTests
     }
 
     [Fact]
-    public void WindSpeedAndDirection_PairByLead_AndReportUnpairedParameters()
+    public void WindSpeedAndDirection_PairByLead_AndReportEveryUnpairedFile()
     {
         int[] speedLeads = [0, 1, 2];
-        int[] directionLeads = [0, 2];
+        int[] directionLeads = [0, 2, 3];
         var files = speedLeads.Select(h => File("wind_speed_at_10m", h))
             .Concat(directionLeads.Select(h => File("wind_direction_at_10m", h)))
             .Append(File("wind_speed_on_pressure_levels", 0));
@@ -85,7 +87,97 @@ public class BlockPlanningTests
         Assert.Equal(["eastward_wind_at_10m", "northward_wind_at_10m"], wind.OutputCodes);
         Assert.Equal([0, 2], wind.Leads.Select(l => l[0].LeadHours));
         Assert.All(wind.Leads, l => Assert.Equal(l[0].LeadMinutes, l[1].LeadMinutes));
-        Assert.Equal("wind_speed_on_pressure_levels", Assert.Single(unpaired).File);
+
+        Assert.Equal(3, unpaired.Count);
+        Assert.Contains(unpaired, u => u.File.ParameterCode == "wind_speed_on_pressure_levels" && u.File.LeadHours == 0 && u.MissingPartnerCode == "wind_direction_on_pressure_levels");
+        Assert.Contains(unpaired, u => u.File.ParameterCode == "wind_speed_at_10m" && u.File.LeadHours == 1 && u.MissingPartnerCode == "wind_direction_at_10m");
+        Assert.Contains(unpaired, u => u.File.ParameterCode == "wind_direction_at_10m" && u.File.LeadHours == 3 && u.MissingPartnerCode == "wind_speed_at_10m");
+    }
+
+    [Theory]
+    [InlineData(0, 0, false, "complete")]
+    [InlineData(1, 0, false, "failed")]
+    [InlineData(0, 1, false, "failed")]
+    [InlineData(0, 0, true, "failed")]
+    public void DetermineRunStatus_RequiresZeroFailuresAndZeroUnpairedFiles(int failedBlocks, int unpairedWind, bool remainingFailed, string expected) =>
+        Assert.Equal(expected, Ingester.DetermineRunStatus(failedBlocks, unpairedWind, remainingFailed));
+}
+
+public class FileDiscoveryAndConfigTests
+{
+    private static MetOfficeFileName File(string dir, string param, int leadHours, int leadMinutes = 0, int runHour = 0)
+    {
+        var reference = new DateTime(2026, 12, 2, runHour, 0, 0, DateTimeKind.Utc);
+        var valid = reference.AddHours(leadHours).AddMinutes(leadMinutes);
+        return MetOfficeFileName.TryParse(
+            $"{dir}/{MetOfficeFileName.FormatTime(valid)}-PT{leadHours:D4}H{leadMinutes:D2}M-{param}.nc")!;
+    }
+
+    [Fact]
+    public void FindDuplicates_DetectsCopiesInSubfolders_AndIgnoresOtherRuns()
+    {
+        var files = new[]
+        {
+            File("/in", "temperature_at_screen_level", 0, runHour: 0),
+            File("/in/retry", "temperature_at_screen_level", 0, runHour: 0),
+            File("/in", "temperature_at_screen_level", 0, runHour: 6),
+            File("/in", "wind_speed_at_10m", 1, leadMinutes: 0),
+            File("/in/alt", "wind_speed_at_10m", 0, leadMinutes: 60),
+        };
+
+        var duplicates = Ingester.FindDuplicates(files);
+
+        Assert.Equal(2, duplicates.Count);
+        Assert.Equal(
+            ["/in/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc", "/in/retry/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc"],
+            duplicates[0].Select(f => f.Path));
+        Assert.Contains("Found 2 duplicate file(s)", Ingester.DescribeDuplicates(duplicates), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FilterFiles_AppliesMaxLeadExactly_AndPullsInWindPairs()
+    {
+        var files = new[]
+        {
+            File("/in", "temperature_at_screen_level", 6),
+            File("/in", "temperature_at_screen_level", 6, leadMinutes: 30),
+            File("/in", "temperature_at_screen_level", 7),
+            File("/in", "wind_speed_at_10m", 6),
+            File("/in", "wind_direction_at_10m", 6),
+            File("/in", "rainfall_rate", 6),
+        };
+        var options = new IngestOptions
+        {
+            MaxLeadHours = 6,
+            Parameters = ["temperature_at_screen_level", "eastward_wind_at_10m"],
+        };
+
+        var filtered = Ingester.FilterFiles(files, options).ToList();
+
+        Assert.Equal(
+            ["temperature_at_screen_level", "wind_speed_at_10m", "wind_direction_at_10m"],
+            filtered.Select(f => f.ParameterCode));
+        Assert.All(filtered, f => Assert.True(f.LeadMinutes <= 6 * 60));
+    }
+
+    [Fact]
+    public void WithDefaultCommandTimeout_SetsDefault_WithoutOverridingExplicitValue()
+    {
+        var defaulted = new NpgsqlConnectionStringBuilder(
+            WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather"));
+        Assert.Equal(WeatherConfiguration.DefaultCommandTimeoutSeconds, defaulted.CommandTimeout);
+
+        var zeroOverride = new NpgsqlConnectionStringBuilder(
+            WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;Command Timeout=0"));
+        Assert.Equal(0, zeroOverride.CommandTimeout);
+
+        var synonymOverride = new NpgsqlConnectionStringBuilder(
+            WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;CommandTimeout=60"));
+        Assert.Equal(60, synonymOverride.CommandTimeout);
+
+        var explicitDefaultOverride = new NpgsqlConnectionStringBuilder(
+            WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;Command Timeout=30"));
+        Assert.Equal(30, explicitDefaultOverride.CommandTimeout);
     }
 }
 

@@ -16,8 +16,11 @@ internal sealed record WorkItem(string[] SourceCodes, string[] OutputCodes, int 
     public bool IsWind => SourceCodes.Length == 2;
 }
 
+/// <summary>A wind speed or direction file whose matching partner file at the same lead time is missing.</summary>
+internal sealed record UnpairedWindFile(MetOfficeFileName File, string MissingPartnerCode);
+
 public sealed record IngestSummary(
-    string Run, int Concurrency, int Files, int Blocks, int FailedBlocks, long SourceBytes, double WallSeconds,
+    string Run, int Concurrency, int Files, int Blocks, int FailedBlocks, int UnpairedWindFiles, long SourceBytes, double WallSeconds,
     long ReadMsTotal, long EncodeMsTotal, long DbMsTotal, int Tiles, long TileBytes, string Status);
 
 /// <summary>Loads local Met Office NetCDF files into the tile table, one run (reference time) at a time.</summary>
@@ -28,26 +31,35 @@ public sealed partial class Ingester(
     ILogger<Ingester> logger)
 {
     // Wind is stored as u/v components derived from the speed and direction files.
-    private static readonly (string Speed, string Dir, string U, string V)[] WindPairs =
+    internal static readonly (string Speed, string Dir, string U, string V)[] WindPairs =
     [
         ("wind_speed_on_pressure_levels", "wind_direction_on_pressure_levels", "eastward_wind_on_pressure_levels", "northward_wind_on_pressure_levels"),
         ("wind_speed_at_10m", "wind_direction_at_10m", "eastward_wind_at_10m", "northward_wind_at_10m"),
     ];
 
+    internal static readonly HashSet<string> WindSourceCodes =
+        [.. WindPairs.SelectMany(w => new[] { w.Speed, w.Dir })];
+
     private readonly IngestOptions _options = options.Value;
 
     public async Task<List<IngestSummary>> RunAsync(string inputDir, CancellationToken ct = default)
     {
-        var requested = _options.Parameters.Count > 0 ? _options.Parameters : null;
-        var files = Directory.EnumerateFiles(inputDir, "*.nc", SearchOption.AllDirectories)
-            .Select(MetOfficeFileName.TryParse)
-            .OfType<MetOfficeFileName>()
-            .Where(f => _options.MaxLeadHours is null || f.LeadHours <= _options.MaxLeadHours)
-            .Where(f => requested is null || requested.Contains(f.ParameterCode) || IsWindPartOf(f.ParameterCode, requested))
-            .ToList();
+        var files = FilterFiles(
+            Directory.EnumerateFiles(inputDir, "*.nc", SearchOption.AllDirectories)
+                .Select(MetOfficeFileName.TryParse)
+                .OfType<MetOfficeFileName>(),
+            _options).ToList();
         if (files.Count == 0)
         {
             throw new InvalidOperationException($"No Met Office .nc files found in {inputDir}");
+        }
+
+        // Recursive scan: duplicate copies of the same run/parameter/lead (e.g. in a retry/ subfolder)
+        // would crash wind pairing or double tile sizes (review item B5). Refuse before changing anything.
+        var duplicates = FindDuplicates(files);
+        if (duplicates.Count > 0)
+        {
+            throw new InvalidOperationException(DescribeDuplicates(duplicates));
         }
 
         var summaries = new List<IngestSummary>();
@@ -57,6 +69,39 @@ public sealed partial class Ingester(
         }
 
         return summaries;
+    }
+
+    /// <summary>Applies the configured MaxLeadHours and Parameters filters (shared by ingest and verify; review item B6).</summary>
+    internal static IEnumerable<MetOfficeFileName> FilterFiles(IEnumerable<MetOfficeFileName> files, IngestOptions options)
+    {
+        var requested = options.Parameters.Count > 0 ? options.Parameters : null;
+        var maxLeadMinutes = options.MaxLeadHours * 60;
+        return files
+            .Where(f => maxLeadMinutes is null || f.LeadMinutes <= maxLeadMinutes)
+            .Where(f => requested is null || requested.Contains(f.ParameterCode) || IsWindPartOf(f.ParameterCode, requested));
+    }
+
+    /// <summary>Groups of files that represent the same run, parameter and lead time (review item B5).</summary>
+    internal static List<List<MetOfficeFileName>> FindDuplicates(IEnumerable<MetOfficeFileName> files) =>
+    [
+        .. files
+            .GroupBy(f => (f.ReferenceTime, f.ParameterCode, f.LeadMinutes))
+            .Where(g => g.Count() > 1)
+            .OrderBy(g => g.Key.ReferenceTime)
+            .ThenBy(g => g.Key.ParameterCode, StringComparer.Ordinal)
+            .ThenBy(g => g.Key.LeadMinutes)
+            .Select(g => g.OrderBy(f => f.Path, StringComparer.Ordinal).ToList())
+    ];
+
+    internal static string DescribeDuplicates(List<List<MetOfficeFileName>> duplicates)
+    {
+        const int Shown = 10;
+        var lines = duplicates.Take(Shown).Select(g =>
+            $"  {Path.GetFileName(g[0].Path)} ({g.Count} copies): {string.Join(", ", g.Select(f => f.Path))}");
+        var more = duplicates.Count > Shown ? $"{Environment.NewLine}  ... and {duplicates.Count - Shown} more duplicate(s)" : "";
+        return $"Found {duplicates.Count} duplicate file(s) in the input folder. Nothing was changed. " +
+            $"Remove the duplicate copies before ingesting:{Environment.NewLine}" +
+            string.Join(Environment.NewLine, lines) + more;
     }
 
     private static bool IsWindPartOf(string code, IList<string> requested) =>
@@ -81,10 +126,6 @@ public sealed partial class Ingester(
             ? []
             : (await db.IngestedFiles.Where(f => f.RunId == run.Id && f.Status == "ok").Select(f => f.FileName).ToListAsync(ct)).ToHashSet();
         var (allWork, unpaired) = BuildWorkItems(files, scheme);
-        foreach (var (file, speed, dir) in unpaired)
-        {
-            LogUnpairedWind(file, speed, dir);
-        }
 
         var partlyLoaded = PartlyLoadedBlocks(allWork, done, scheme);
         if (partlyLoaded.Count > 0)
@@ -96,6 +137,36 @@ public sealed partial class Ingester(
             .Where(w => !w.AllFiles.All(f => done.Contains(Path.GetFileName(f.Path))))
             .OrderByDescending(w => w.AllFiles.Sum(f => sizes[f.Path])) // big multi-level blocks first
             .ToList();
+
+        var concurrency = _options.EffectiveConcurrency;
+
+        // If every file in this input is already loaded and nothing is unpaired, do not flip a complete run back to
+        // "loading" or overwrite CompletedAt.
+        if (run is not null && work.Count == 0 && unpaired.Count == 0)
+        {
+            if (run.Status != "complete")
+            {
+                var remainingFailed = await db.IngestedFiles.AnyAsync(f => f.RunId == run.Id && f.Status != "ok", ct);
+                var status = DetermineRunStatus(0, 0, remainingFailed);
+                if (run.Status != status)
+                {
+                    run.Status = status;
+                    if (status == "complete")
+                    {
+                        run.CompletedAt = DateTime.UtcNow;
+                    }
+
+                    await db.SaveChangesAsync(ct);
+                }
+            }
+
+            LogBlocksPlanned(0, done.Count);
+            var noop = new IngestSummary(
+                runName, concurrency, files.Count, 0, 0, 0, sourceBytes, wall.Elapsed.TotalSeconds,
+                0, 0, 0, 0, 0, run.Status);
+            LogRunDone(noop);
+            return noop;
+        }
 
         // Register (or reuse) the run and make sure its partition exists.
         var maxLead = files.Max(f => f.LeadHours);
@@ -113,75 +184,123 @@ public sealed partial class Ingester(
         await db.SaveChangesAsync(ct);
         await db.Database.ExecuteSqlAsync($"SELECT ensure_tile_partition({referenceTime})", ct);
 
+        // Log and record unpaired wind files so missing speed/direction partners are never silently dropped (review item C5).
+        if (unpaired.Count > 0)
+        {
+            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            foreach (var u in unpaired)
+            {
+                var name = Path.GetFileName(u.File.Path);
+                var reason = $"Missing matching {u.MissingPartnerCode} for lead {u.File.LeadMinutes} min";
+                LogUnpairedWind(name, u.MissingPartnerCode, u.File.LeadMinutes);
+                await UpsertFileAsync(conn, null, run.Id, name, sizes[u.File.Path], "failed", reason, 0, ct);
+            }
+        }
+
         LogBlocksPlanned(work.Count, done.Count);
         var parameterIds = await RegisterParametersAsync(db, dataset.Id, work, ct);
 
         // Up to `concurrency` blocks at once; file reads across all blocks are capped at `concurrency` too,
         // so one block's encode and COPY overlap other blocks' reads.
-        var concurrency = _options.EffectiveConcurrency;
         using var reads = new SemaphoreSlim(concurrency);
         var metrics = new ConcurrentBag<BlockMetric>();
         var completed = 0;
         var failures = 0;
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct }, async (item, token) =>
         {
+            var dbTime = new Stopwatch();
             try
             {
-                var m = await ProcessBlockAsync(item, run, parameterIds, range, scheme, sizes, reads, token);
+                var m = await ProcessBlockAsync(item, run, parameterIds, range, scheme, sizes, reads, dbTime, token);
                 metrics.Add(m);
-                var done = Interlocked.Increment(ref completed);
+                var blockDone = Interlocked.Increment(ref completed);
                 var outputs = string.Join("+", item.OutputCodes);
-                LogBlockDone(done, work.Count, outputs, item.Block, m.Files, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
+                LogBlockDone(blockDone, work.Count, outputs, item.Block, m.Files, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                dbTime.Stop();
                 Interlocked.Increment(ref failures);
                 var sources = string.Join("+", item.SourceCodes);
-                LogBlockFailed(ex, sources, item.Block);
+                LogBlockFailed(ex, sources, item.Block, dbTime.ElapsedMilliseconds);
                 await RecordFailureAsync(run.Id, item, sizes, ex.Message);
             }
         });
 
-        // Only a fully loaded run is marked complete; readers should ignore any other status.
-        run.Status = failures == 0 ? "complete" : "failed";
+        // Only a fully loaded run with no unpaired wind files and no remaining failed files is marked complete (review item C5).
+        var hasRemainingFailed = failures > 0 || unpaired.Count > 0
+            || await db.IngestedFiles.AnyAsync(f => f.RunId == run.Id && f.Status != "ok", ct);
+        run.Status = DetermineRunStatus(failures, unpaired.Count, hasRemainingFailed);
         run.CompletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
 
         var summary = new IngestSummary(
-            runName, concurrency, files.Count, work.Count, failures, sourceBytes, wall.Elapsed.TotalSeconds,
+            runName, concurrency, files.Count, work.Count, failures, unpaired.Count, sourceBytes, wall.Elapsed.TotalSeconds,
             metrics.Sum(b => (long)b.ReadMs), metrics.Sum(b => (long)b.EncodeMs), metrics.Sum(b => (long)b.DbMs),
             metrics.Sum(b => b.Tiles), metrics.Sum(b => b.TileBytes), run.Status);
         LogRunDone(summary);
         return summary;
     }
 
+    internal static string DetermineRunStatus(int failedBlocks, int unpairedWindFiles, bool hasRemainingFailedFiles) =>
+        failedBlocks == 0 && unpairedWindFiles == 0 && !hasRemainingFailedFiles ? "complete" : "failed";
+
     /// <summary>
     /// Groups files into work items: one per parameter per time block, where the block is a fixed lead-time window
-    /// (<see cref="TileScheme.BlockOf"/>). Wind speed and direction become one item per block, for matching leads.
+    /// (<see cref="TileScheme.BlockOf"/>). Wind speed and direction become one item per block, for matching leads;
+    /// any wind file without its partner at the same lead is returned in <c>Unpaired</c>.
     /// </summary>
-    internal static (List<WorkItem> Items, List<(string File, string Speed, string Direction)> Unpaired) BuildWorkItems(
+    internal static (List<WorkItem> Items, List<UnpairedWindFile> Unpaired) BuildWorkItems(
         IEnumerable<MetOfficeFileName> files, TileScheme scheme)
     {
         var byParam = files.GroupBy(k => k.ParameterCode).ToDictionary(g => g.Key, g => g.OrderBy(k => k.LeadMinutes).ToList());
         var items = new List<WorkItem>();
-        var unpaired = new List<(string, string, string)>();
+        var unpaired = new List<UnpairedWindFile>();
 
         foreach (var (speed, dir, u, v) in WindPairs)
         {
             var hasSpeed = byParam.Remove(speed, out var s);
             var hasDir = byParam.Remove(dir, out var d);
-            if (hasSpeed != hasDir)
-            {
-                unpaired.Add((hasSpeed ? speed : dir, speed, dir));
-            }
-
-            if (!hasSpeed || !hasDir)
+            if (!hasSpeed && !hasDir)
             {
                 continue;
             }
 
+            if (!hasSpeed)
+            {
+                unpaired.AddRange(d!.Select(f => new UnpairedWindFile(f, speed)));
+                continue;
+            }
+
+            if (!hasDir)
+            {
+                unpaired.AddRange(s!.Select(f => new UnpairedWindFile(f, dir)));
+                continue;
+            }
+
+            var speedByLead = s!.ToDictionary(k => k.LeadMinutes);
             var dirByLead = d!.ToDictionary(k => k.LeadMinutes);
-            var pairs = s!.Where(k => dirByLead.ContainsKey(k.LeadMinutes)).Select(k => new[] { k, dirByLead[k.LeadMinutes] });
+            var pairs = new List<MetOfficeFileName[]>();
+            foreach (var k in s!)
+            {
+                if (dirByLead.TryGetValue(k.LeadMinutes, out var partner))
+                {
+                    pairs.Add([k, partner]);
+                }
+                else
+                {
+                    unpaired.Add(new UnpairedWindFile(k, dir));
+                }
+            }
+
+            foreach (var k in d!)
+            {
+                if (!speedByLead.ContainsKey(k.LeadMinutes))
+                {
+                    unpaired.Add(new UnpairedWindFile(k, speed));
+                }
+            }
+
             items.AddRange(pairs.GroupBy(p => scheme.BlockOf(p[0].LeadMinutes))
                 .Select(b => new WorkItem([speed, dir], [u, v], b.Key, [.. b])));
         }
@@ -282,7 +401,7 @@ public sealed partial class Ingester(
             : source with { VariableName = "northward_wind", StandardName = "northward_wind", Units = "m s-1" };
 
     private async Task<BlockMetric> ProcessBlockAsync(WorkItem item, ModelRun run, Dictionary<string, short> parameterIds,
-        CellRange range, TileScheme scheme, Dictionary<string, long> sizes, SemaphoreSlim reads, CancellationToken ct)
+        CellRange range, TileScheme scheme, Dictionary<string, long> sizes, SemaphoreSlim reads, Stopwatch dbTime, CancellationToken ct)
     {
         // Decode every file of the block (all lead times, and both wind files) in parallel, within the global read cap.
         var readMs = new ConcurrentDictionary<string, int>();
@@ -348,7 +467,7 @@ public sealed partial class Ingester(
         encode.Stop();
 
         // Replace this block's tiles and record its files in one transaction.
-        var dbTime = Stopwatch.StartNew();
+        dbTime.Start();
         await using (var conn = await dataSource.OpenConnectionAsync(ct))
         {
             await using var tx = await conn.BeginTransactionAsync(ct);
@@ -448,11 +567,11 @@ public sealed partial class Ingester(
     [LoggerMessage(Level = LogLevel.Information, Message = "[{Done}/{Total}] {Parameter} block {Block}: {Files} files, read {ReadMs} ms, encode {EncodeMs} ms, db {DbMs} ms, {Tiles} tiles")]
     private partial void LogBlockDone(int done, int total, string parameter, int block, int files, int readMs, int encodeMs, int dbMs, int tiles);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Failed {Parameter} block {Block}")]
-    private partial void LogBlockFailed(Exception ex, string parameter, int block);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Failed {Parameter} block {Block} (db {DbMs} ms)")]
+    private partial void LogBlockFailed(Exception ex, string parameter, int block, long dbMs);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Skipping {File}: wind needs both {Speed} and {Direction} to derive u/v")]
-    private partial void LogUnpairedWind(string file, string speed, string direction);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Unpaired wind file {File}: missing matching {Partner} for lead {LeadMinutes} min")]
+    private partial void LogUnpairedWind(string file, string partner, int leadMinutes);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not record a failed block in ingested_file")]
     private partial void LogFailureNotRecorded(Exception ex);

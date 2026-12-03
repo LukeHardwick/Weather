@@ -15,9 +15,6 @@ namespace Weather.Ingest;
 /// </summary>
 public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFactory, IOptions<IngestOptions> options, ILogger<Verifier> logger)
 {
-    private static readonly HashSet<string> WindSources =
-        ["wind_speed_on_pressure_levels", "wind_direction_on_pressure_levels", "wind_speed_at_10m", "wind_direction_at_10m"];
-
     public async Task<bool> RunAsync(string inputDir, int sampleFiles, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
@@ -28,9 +25,21 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id)
             .ToDictionaryAsync(r => r.ReferenceTime, ct);
 
-        var files = Directory.EnumerateFiles(inputDir, "*.nc", SearchOption.AllDirectories)
-            .Select(MetOfficeFileName.TryParse).OfType<MetOfficeFileName>()
-            .Where(f => !WindSources.Contains(f.ParameterCode))
+        var matching = Ingester.FilterFiles(
+                Directory.EnumerateFiles(inputDir, "*.nc", SearchOption.AllDirectories)
+                    .Select(MetOfficeFileName.TryParse)
+                    .OfType<MetOfficeFileName>(),
+                options.Value)
+            .Where(f => !Ingester.WindSourceCodes.Contains(f.ParameterCode))
+            .ToList();
+        var duplicates = Ingester.FindDuplicates(matching);
+        if (duplicates.Count > 0)
+        {
+            LogDuplicateFiles(Ingester.DescribeDuplicates(duplicates));
+            return false;
+        }
+
+        var files = matching
             .Shuffle()
             .Take(sampleFiles)
             .ToList();
@@ -126,7 +135,10 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         return allOk;
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Nothing to check: no Met Office .nc files (other than wind speed/direction) in {Folder}")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Message}")]
+    private partial void LogDuplicateFiles(string message);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Nothing to check: no Met Office .nc files (other than wind speed/direction) match the configured filters in {Folder}")]
     private partial void LogNothingToCheck(string folder);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "NOT LOADED {File}: run for coverage {Coverage} is {Status}")]

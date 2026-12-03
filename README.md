@@ -56,8 +56,10 @@ scripts/timed-ingest.sh <label> <runs>   # empties the tile tables, CHECKPOINT, 
 `--max-lead 24`, `--params a b c` (default: all). Each run writes `ingest-summary-<time>.json` into the input folder.
 Re-running is safe: files already loaded for a run are skipped, and a block of files is replaced atomically.
 A block is rebuilt whole from the input, so if a block already has loaded files that aren't in the input, `ingest` stops
-before changing anything and lists those blocks; ingest a folder that holds every file of the block.
-`verify` (options `--coverage`, `--files`) reads stored tiles and compares every value with the original file.
+before changing anything and lists those blocks; ingest a folder that holds every file of the block. Duplicate files for
+the same run, parameter and lead time (for example a second copy in a subfolder) are also refused before changing anything.
+`verify` (options `--coverage`, `--files`, `--max-lead`, `--params`) reads stored tiles and compares every value with the original file,
+applying the same `Ingest:MaxLeadHours` and `Ingest:Parameters` filters as `ingest`.
 Exit code 3 if any value is not identical (NaN must stay NaN), a field has missing tiles, or a file's run is not
 loaded and complete. Benchmarks find the .nc files through `Benchmarks:SamplesDir` and
 `Benchmarks:RawDir` (default `data/samples` and `data/raw`).
@@ -91,5 +93,3 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.
 * `bench_*` tables exist only for the benchmarks.
 * Don't run two ingests of the same run and coverage at once: both try to create the `model_run` row (review item C7).
-* Writer connections use Npgsql's default 30 s command timeout, so a very slow database can fail blocks; re-running
-  loads only the failed blocks (review item B8).
