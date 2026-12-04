@@ -12,7 +12,7 @@ using Weather.Data;
 namespace Weather.Data.Migrations
 {
     [DbContext(typeof(WeatherDbContext))]
-    [Migration("20261202180319_Initial")]
+    [Migration("20261204123955_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -27,10 +27,6 @@ namespace Weather.Data.Migrations
 
             modelBuilder.Entity("Weather.Data.BenchTile", b =>
                 {
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -51,29 +47,25 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
 
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
                     b.Property<byte[]>("Data")
                         .IsRequired()
                         .HasColumnType("bytea")
                         .HasColumnName("data");
 
-                    b.PrimitiveCollection<short[]>("LeadHours")
+                    b.PrimitiveCollection<int[]>("LeadMinutes")
                         .IsRequired()
-                        .HasColumnType("smallint[]")
-                        .HasColumnName("lead_hours");
+                        .HasColumnType("integer[]")
+                        .HasColumnName("lead_minutes");
 
                     b.Property<short>("LevelCount")
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.Property<float>("Offset")
-                        .HasColumnType("real")
-                        .HasColumnName("offset");
-
-                    b.Property<float>("Scale")
-                        .HasColumnType("real")
-                        .HasColumnName("scale");
-
-                    b.HasKey("ReferenceTime", "RunId", "ParameterId", "Block", "TileY", "TileX")
+                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_bench_tile");
 
                     b.ToTable("bench_tile", (string)null);
@@ -131,10 +123,6 @@ namespace Weather.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<short>("Id"));
 
-                    b.Property<bool>("Active")
-                        .HasColumnType("boolean")
-                        .HasColumnName("active");
-
                     b.Property<short>("DatasetId")
                         .HasColumnType("smallint")
                         .HasColumnName("dataset_id");
@@ -173,13 +161,22 @@ namespace Weather.Data.Migrations
                         new
                         {
                             Id = (short)1,
-                            Active = true,
                             DatasetId = (short)1,
                             MaxLat = 43.0,
                             MaxLon = -32.0,
                             MinLat = 17.0,
                             MinLon = -64.0,
                             Name = "MissionLand"
+                        },
+                        new
+                        {
+                            Id = (short)2,
+                            DatasetId = (short)1,
+                            MaxLat = 90.0,
+                            MaxLon = 180.0,
+                            MinLat = -90.0,
+                            MinLon = -180.0,
+                            Name = "World"
                         });
                 });
 
@@ -335,10 +332,6 @@ namespace Weather.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("processed_at");
 
-                    b.Property<int>("ReadMs")
-                        .HasColumnType("integer")
-                        .HasColumnName("read_ms");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -472,10 +465,6 @@ namespace Weather.Data.Migrations
 
             modelBuilder.Entity("Weather.Data.Tile", b =>
                 {
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -496,29 +485,25 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
 
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
                     b.Property<byte[]>("Data")
                         .IsRequired()
                         .HasColumnType("bytea")
                         .HasColumnName("data");
 
-                    b.PrimitiveCollection<short[]>("LeadHours")
+                    b.PrimitiveCollection<int[]>("LeadMinutes")
                         .IsRequired()
-                        .HasColumnType("smallint[]")
-                        .HasColumnName("lead_hours");
+                        .HasColumnType("integer[]")
+                        .HasColumnName("lead_minutes");
 
                     b.Property<short>("LevelCount")
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.Property<float>("Offset")
-                        .HasColumnType("real")
-                        .HasColumnName("offset");
-
-                    b.Property<float>("Scale")
-                        .HasColumnType("real")
-                        .HasColumnName("scale");
-
-                    b.HasKey("ReferenceTime", "RunId", "ParameterId", "Block", "TileY", "TileX")
+                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_tile");
 
                     b.ToTable("tile", null, t =>

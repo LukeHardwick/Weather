@@ -76,20 +76,4 @@ public static class TileCopyWriter
         }
         return await importer.CompleteAsync(ct);
     }
-
-    public static async Task<ulong> CopyPointsAsync(NpgsqlConnection conn, IEnumerable<BenchPoint> rows, CancellationToken ct = default)
-    {
-        await using var importer = await conn.BeginBinaryImportAsync(
-            "COPY bench_point (latitude_id, longitude_id, valid_time, wind_speed, wind_direction) FROM STDIN (FORMAT BINARY)", ct);
-        foreach (var p in rows)
-        {
-            await importer.StartRowAsync(ct);
-            await importer.WriteAsync(p.LatitudeId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(p.LongitudeId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(p.ValidTime, NpgsqlDbType.TimestampTz, ct);
-            await importer.WriteAsync(p.WindSpeed, NpgsqlDbType.Real, ct);
-            await importer.WriteAsync(p.WindDirection, NpgsqlDbType.Real, ct);
-        }
-        return await importer.CompleteAsync(ct);
-    }
 }

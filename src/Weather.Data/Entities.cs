@@ -83,7 +83,6 @@ public sealed class IngestedFile
     public long SizeBytes { get; set; }
     public required string Status { get; set; }
     public string? Error { get; set; }
-    public int ReadMs { get; set; }
     public DateTime ProcessedAt { get; set; }
 }
 
@@ -121,29 +120,4 @@ public sealed class BenchValue
     public short CellI { get; set; }
     public short CellJ { get; set; }
     public float Value { get; set; }
-}
-
-/// <summary>
-/// Reproduces the layout from the team's first attempt, for benchmarking only: latitude and longitude
-/// lookup tables, and one row per grid point per time with a composite primary key.
-/// </summary>
-public sealed class BenchLatitude
-{
-    public short Id { get; set; }
-    public float Value { get; set; }
-}
-
-public sealed class BenchLongitude
-{
-    public short Id { get; set; }
-    public float Value { get; set; }
-}
-
-public sealed class BenchPoint
-{
-    public short LatitudeId { get; set; }
-    public short LongitudeId { get; set; }
-    public DateTime ValidTime { get; set; }
-    public float WindSpeed { get; set; }
-    public float WindDirection { get; set; }
 }

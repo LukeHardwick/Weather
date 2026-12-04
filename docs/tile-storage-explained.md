@@ -34,7 +34,7 @@ tile (partitioned by day of reference_time)
  parameter_id    smallint      │ which parameter
  block           smallint      │ which 6-hour window of lead time (0 = T+0..T+5h, 1 = T+6..T+11h, ...)
  tile_y          smallint      │ which 16×16 square of the world grid
- tile_x          smallint      ┘   (the primary key is these six columns)
+ tile_x          smallint      ┘   PK: (run_id, parameter_id, block, tile_y, tile_x, reference_time)
  lead_minutes    integer[]     the lead times in this row, e.g. {0,60,120,180,240,300}
  level_count     smallint      1 for single-level parameters; 27, 33 or 37 for pressure levels; 33 for height levels
  data            bytea         every value: 4 bytes each (little-endian float32), in [lead][level][y][x] order
@@ -76,7 +76,7 @@ This is the fast path for anything that reads many values. It assumes a little-e
 
 ## Reading values in SQL
 
-The migration `TileFloat32` creates two functions:
+The `Initial` migration creates two functions:
 
 | Function | Returns | Use it for | Measured |
 |---|---|---|---|
@@ -152,14 +152,14 @@ Source: [TileBuilder.cs](../src/Weather.Core/TileBuilder.cs). It runs once per *
 
 **What it does:**
 1. Loops over the tiles in the crop by world tile number (`range.I0 / 16` is the first tile row, and so on). `r0` and `c0` are where that tile's corner sits inside the crop.
-2. Allocates the tile's `byte[]` (4 bytes per value) and views it as `Span<float>` with `MemoryMarshal.Cast`, so the floats are written straight into the bytes that COPY sends. There is no separate encoding step and no extra copy.
+2. Rents pooled 64 MiB-capped byte slabs from `ArrayPool<byte>.Shared` (4 bytes per value) and views each tile's slice as `Span<float>` with `MemoryMarshal.Cast`, so the floats are written straight into the bytes that COPY sends. There is no separate encoding step and no extra copy.
 3. For each lead time, each level and each of the 16 rows, copies 16 contiguous floats. This produces the `[lead][level][y][x]` order.
 4. Records a `BuiltTile`: tile numbers, lead minutes, level count and the bytes.
 
 **Things to know:**
 * **The crop must be aligned to whole tiles.** If it weren't, the copies would read past the edge of the crop. The world grid divides exactly by 16 in both directions.
 * **Alignment stores a little extra.** The MissionLand box is 278×227 cells; widened to whole tiles it is 288×240, so about 9% of the stored values are just outside the box.
-* **Each pressure tile is a new 227 KB array,** which is a large-object-heap allocation (about 2.1 GB per full-day run). Review item P2 covers pooling these.
+* **Tile buffers are pooled (P2).** `TileBuilder.Build` rents 64 MiB-capped slabs from `ArrayPool<byte>.Shared` (`TileBatch : IDisposable`) and slices each tile as `ReadOnlyMemory<byte>`, avoiding 227 KB large-object-heap allocations per pressure tile (~2.1 GB per full-day run).
 
 ## Why tiles: the cost of one row per value
 

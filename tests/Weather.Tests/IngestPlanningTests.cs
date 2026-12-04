@@ -336,4 +336,21 @@ public class BlockEncodingTests
         using var twoLevel = TestSlabs.Make(range, temps, temps);
         Assert.Throws<InvalidDataException>(() => Ingester.ConvertWindInPlace(slab, twoLevel));
     }
+
+    [Fact]
+    public void PartitionNameFor_FormatsUtcDateMatchingDatabaseFunction()
+    {
+        Assert.Equal("tile_20261202", Ingester.PartitionNameFor(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)));
+        Assert.Equal("tile_20261202", Ingester.PartitionNameFor(new DateTime(2026, 12, 2, 18, 30, 0, DateTimeKind.Utc)));
+        Assert.Equal("tile_20261202", Ingester.PartitionNameFor(new DateTime(2026, 12, 2, 6, 0, 0, DateTimeKind.Unspecified)));
+
+        var local = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Local);
+        Assert.Equal($"tile_{local.ToUniversalTime():yyyyMMdd}", Ingester.PartitionNameFor(local));
+    }
+
+    [Fact]
+    public void IngestOptions_FreezeAfterLoadDefaultsToTrue()
+    {
+        Assert.True(new IngestOptions().FreezeAfterLoad);
+    }
 }

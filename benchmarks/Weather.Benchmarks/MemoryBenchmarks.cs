@@ -12,7 +12,8 @@ using Weather.Ingest;
 namespace Weather.Benchmarks;
 
 /// <summary>
-/// A/B benchmark for P9's in-place wind conversion and full pressure-wind block encoding
+/// A/B benchmark comparing scalar Wind.ToComponents(float, float) per element against vectorised
+/// TensorPrimitives out-of-place and P9's in-place conversion, plus full pressure-wind block encoding
 /// (6 distinct leads x 37 levels x 288x240 cells = ~15.3M floats per component).
 /// Uses InvocationCount=1 with [IterationSetup] restoring real [0, 360] wind directions and speeds from
 /// templates before every invocation so in-place mutation never decays inputs across calls.
@@ -79,7 +80,31 @@ public class WindEncodeBenchmarks
     }
 
     [Benchmark(Baseline = true)]
-    public int WindBlock_OutOfPlace_Allocating()
+    public int WindBlock_Scalar_Loop()
+    {
+        var levelsDone = 0;
+        for (var lead = 0; lead < _speedWork.Length; lead++)
+        {
+            var speed = _speedWork[lead];
+            var dir = _dirWork[lead];
+            for (var k = 0; k < speed.Length; k++)
+            {
+                var s = speed[k];
+                var d = dir[k];
+                for (var i = 0; i < s.Length; i++)
+                {
+                    (s[i], d[i]) = Wind.ToComponents(s[i], d[i]);
+                }
+
+                levelsDone++;
+            }
+        }
+
+        return levelsDone;
+    }
+
+    [Benchmark]
+    public int WindBlock_Simd_OutOfPlace_Allocating()
     {
         var levelsDone = 0;
         for (var lead = 0; lead < _speedWork.Length; lead++)
@@ -101,7 +126,7 @@ public class WindEncodeBenchmarks
     }
 
     [Benchmark]
-    public int WindBlock_InPlace_PooledScratch() => ConvertInPlace();
+    public int WindBlock_Simd_InPlace_PooledScratch() => ConvertInPlace();
 
     [Benchmark]
     public long Encode_PressureWindBlock_540Tiles()

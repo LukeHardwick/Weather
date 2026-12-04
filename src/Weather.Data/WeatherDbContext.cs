@@ -16,7 +16,6 @@ public sealed class WeatherDbContext(DbContextOptions<WeatherDbContext> options)
     public DbSet<Tile> Tiles => Set<Tile>();
     public DbSet<BenchTile> BenchTiles => Set<BenchTile>();
     public DbSet<BenchValue> BenchValues => Set<BenchValue>();
-    public DbSet<BenchPoint> BenchPoints => Set<BenchPoint>();
 
     /// <summary>Provider settings shared by runtime (via DI) and design time.</summary>
     public static DbContextOptionsBuilder Configure(DbContextOptionsBuilder options, NpgsqlDataSource dataSource) =>
@@ -38,30 +37,23 @@ public sealed class WeatherDbContext(DbContextOptions<WeatherDbContext> options)
 
         // The real tile table is range-partitioned by reference_time, which EF Core migrations cannot
         // express, so it is created with SQL in the migration and excluded here.
+        // Key puts run_id first (review item D10): inside a daily partition run_id determines reference_time,
+        // so both the block DELETE and lookups by run use the leading prefix. Readers still filter by
+        // reference_time to prune partitions.
         modelBuilder.Entity<Tile>(e =>
         {
             e.ToTable("tile", t => t.ExcludeFromMigrations());
-            e.HasKey(x => new { x.ReferenceTime, x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX });
+            e.HasKey(x => new { x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX, x.ReferenceTime });
         });
         modelBuilder.Entity<BenchTile>(e =>
         {
             e.ToTable("bench_tile");
-            e.HasKey(x => new { x.ReferenceTime, x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX });
+            e.HasKey(x => new { x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX, x.ReferenceTime });
         });
         modelBuilder.Entity<BenchValue>(e =>
         {
             e.ToTable("bench_value");
             e.HasIndex(x => new { x.RunId, x.ParameterId, x.LeadHour, x.CellI, x.CellJ }).IsUnique();
-        });
-
-        modelBuilder.Entity<BenchLatitude>(e => { e.ToTable("bench_latitude"); e.Property(x => x.Id).ValueGeneratedNever(); });
-        modelBuilder.Entity<BenchLongitude>(e => { e.ToTable("bench_longitude"); e.Property(x => x.Id).ValueGeneratedNever(); });
-        modelBuilder.Entity<BenchPoint>(e =>
-        {
-            e.ToTable("bench_point");
-            e.HasKey(x => new { x.LatitudeId, x.LongitudeId, x.ValidTime });
-            e.HasOne<BenchLatitude>().WithMany().HasForeignKey(x => x.LatitudeId);
-            e.HasOne<BenchLongitude>().WithMany().HasForeignKey(x => x.LongitudeId);
         });
 
         // Reference data for the first dataset. Adding another dataset means adding rows here (or at runtime).

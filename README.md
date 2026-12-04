@@ -13,8 +13,8 @@ Results and recommendations: [docs/spike-report.md](docs/spike-report.md).
 | `src/Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder, wind u/v conversion. No database code. |
 | `src/Weather.Data` | EF Core context, entities, migrations, binary COPY writer. |
 | `src/Weather.Ingest` | Command-line ingester and verifier. |
-| `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, the original point layout, decode costs, `bytea` vs `real[]` tiles, WAL compression. |
-| `tests/Weather.Tests` | Unit tests, plus one database test (`PartitionTests`) that is skipped without a connection string. |
+| `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, decode/encode costs, `bytea` vs `real[]` tiles, WAL compression, block memory profiling. |
+| `tests/Weather.Tests` | Unit tests, plus four database tests (`PartitionTests`) that are skipped without a connection string. |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
 | `scripts/timed-ingest.sh` | Times full-day ingests from empty tables, with `CHECKPOINT` before each run. **Deletes all loaded runs.** |
 | `docker-compose.yml` | Optional: a local PostgreSQL 17 for development. Any PostgreSQL 17 server works. |
@@ -46,14 +46,16 @@ dotnet run -c Release --project src/Weather.Ingest -- verify data/raw/20261202T0
 
 dotnet test   # PartitionTests needs ConnectionStrings:Weather (a migrated database); skipped without it
 dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*'
-dotnet run -c Release --project benchmarks/Weather.Benchmarks -- junior-replica ef   # or staging: first import replayed, peak memory
+dotnet run -c Release --project benchmarks/Weather.Benchmarks -- memory-profile current   # or legacy: block peak memory profile
 dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*TileFormat*'   # bytea vs real[] for tile data
 dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*WalCompression*'   # wal_compression off/pglz/lz4/zstd: load and freeze (superuser; deletes loaded runs; creates pg_walinspect)
 scripts/timed-ingest.sh <label> <runs>   # empties the tile tables, CHECKPOINT, times full-day ingests (local server)
 ```
 
 `ingest` options: `--coverage MissionLand|World`, `--concurrency N` (default: one per processor),
-`--max-lead 24`, `--params a b c` (default: all). Each run writes `ingest-summary-<time>.json` into the input folder.
+`--max-lead 24`, `--params a b c` (default: all), `--freeze true|false` (default: `true`, runs `VACUUM (FREEZE, ANALYZE)`
+on the day's partition right after a completed load and reports `FreezeMs` separately from `WallSeconds`). Each run writes
+`ingest-summary-<time>.json` into the input folder.
 Re-running is safe: files already loaded for a run are skipped, and a block of files is replaced atomically.
 A block is rebuilt whole from the input, so if a block already has loaded files that aren't in the input, `ingest` stops
 before changing anything and lists those blocks; ingest a folder that holds every file of the block. Duplicate files for

@@ -106,6 +106,55 @@ public sealed class PartitionTests : IAsyncLifetime
         Assert.Equal(expected.Count, seen);
     }
 
+    [Fact]
+    public async Task TilePrimaryKey_StartsWithRunIdAndEndsWithReferenceTime()
+    {
+        // D10: inside a daily partition run_id determines reference_time; PK starts with run_id.
+        var ct = TestContext.Current.CancellationToken;
+        await using var cmd = _dataSource!.CreateCommand("""
+            SELECT array_agg(a.attname ORDER BY k.ord)
+            FROM pg_index i
+            CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+            WHERE i.indrelid = 'tile'::regclass AND i.indisprimary
+            """);
+        var columns = (string[])(await cmd.ExecuteScalarAsync(ct))!;
+        Assert.Equal(["run_id", "parameter_id", "block", "tile_y", "tile_x", "reference_time"], columns);
+    }
+
+    [Fact]
+    public async Task VacuumFreezeAnalyze_OnDailyPartition_Succeeds()
+    {
+        // D7: verify VACUUM (FREEZE, ANALYZE) runs cleanly on a newly created daily partition and records analyse stats.
+        var ct = TestContext.Current.CancellationToken;
+        await using var conn = await _dataSource!.OpenConnectionAsync(ct);
+        var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var partition = Weather.Ingest.Ingester.PartitionNameFor(refTime);
+        Assert.Equal(Partition, partition);
+        await EnsurePartitionAsync(conn, refTime, ct);
+
+        await using (var vacuum = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn))
+        {
+            await vacuum.ExecuteNonQueryAsync(ct);
+        }
+
+        // Wait briefly for the cumulative stats collector to publish last_analyze.
+        object? lastAnalyze = null;
+        for (var attempt = 0; attempt < 20 && lastAnalyze is null or DBNull; attempt++)
+        {
+            await using var check = new NpgsqlCommand("SELECT last_analyze FROM pg_stat_user_tables WHERE relname = $1", conn);
+            check.Parameters.AddWithValue(partition);
+            lastAnalyze = await check.ExecuteScalarAsync(ct);
+            if (lastAnalyze is null or DBNull)
+            {
+                await Task.Delay(50, ct);
+            }
+        }
+
+        Assert.NotNull(lastAnalyze);
+        Assert.IsNotType<DBNull>(lastAnalyze);
+    }
+
     private static async Task EnsurePartitionAsync(NpgsqlConnection conn, DateTime referenceTime, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("SELECT ensure_tile_partition($1)", conn);

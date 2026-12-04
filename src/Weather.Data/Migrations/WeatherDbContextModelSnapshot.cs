@@ -22,75 +22,8 @@ namespace Weather.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("Weather.Data.BenchLatitude", b =>
-                {
-                    b.Property<short>("Id")
-                        .HasColumnType("smallint")
-                        .HasColumnName("id");
-
-                    b.Property<float>("Value")
-                        .HasColumnType("real")
-                        .HasColumnName("value");
-
-                    b.HasKey("Id")
-                        .HasName("pk_bench_latitude");
-
-                    b.ToTable("bench_latitude", (string)null);
-                });
-
-            modelBuilder.Entity("Weather.Data.BenchLongitude", b =>
-                {
-                    b.Property<short>("Id")
-                        .HasColumnType("smallint")
-                        .HasColumnName("id");
-
-                    b.Property<float>("Value")
-                        .HasColumnType("real")
-                        .HasColumnName("value");
-
-                    b.HasKey("Id")
-                        .HasName("pk_bench_longitude");
-
-                    b.ToTable("bench_longitude", (string)null);
-                });
-
-            modelBuilder.Entity("Weather.Data.BenchPoint", b =>
-                {
-                    b.Property<short>("LatitudeId")
-                        .HasColumnType("smallint")
-                        .HasColumnName("latitude_id");
-
-                    b.Property<short>("LongitudeId")
-                        .HasColumnType("smallint")
-                        .HasColumnName("longitude_id");
-
-                    b.Property<DateTime>("ValidTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("valid_time");
-
-                    b.Property<float>("WindDirection")
-                        .HasColumnType("real")
-                        .HasColumnName("wind_direction");
-
-                    b.Property<float>("WindSpeed")
-                        .HasColumnType("real")
-                        .HasColumnName("wind_speed");
-
-                    b.HasKey("LatitudeId", "LongitudeId", "ValidTime")
-                        .HasName("pk_bench_point");
-
-                    b.HasIndex("LongitudeId")
-                        .HasDatabaseName("ix_bench_point_longitude_id");
-
-                    b.ToTable("bench_point", (string)null);
-                });
-
             modelBuilder.Entity("Weather.Data.BenchTile", b =>
                 {
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -111,6 +44,10 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
 
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
                     b.Property<byte[]>("Data")
                         .IsRequired()
                         .HasColumnType("bytea")
@@ -125,7 +62,7 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("ReferenceTime", "RunId", "ParameterId", "Block", "TileY", "TileX")
+                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_bench_tile");
 
                     b.ToTable("bench_tile", (string)null);
@@ -392,10 +329,6 @@ namespace Weather.Data.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("processed_at");
 
-                    b.Property<int>("ReadMs")
-                        .HasColumnType("integer")
-                        .HasColumnName("read_ms");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -529,10 +462,6 @@ namespace Weather.Data.Migrations
 
             modelBuilder.Entity("Weather.Data.Tile", b =>
                 {
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
-
                     b.Property<int>("RunId")
                         .HasColumnType("integer")
                         .HasColumnName("run_id");
@@ -553,6 +482,10 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
 
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
                     b.Property<byte[]>("Data")
                         .IsRequired()
                         .HasColumnType("bytea")
@@ -567,7 +500,7 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("ReferenceTime", "RunId", "ParameterId", "Block", "TileY", "TileX")
+                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_tile");
 
                     b.ToTable("tile", null, t =>
@@ -615,23 +548,6 @@ namespace Weather.Data.Migrations
                             TileNx = 16,
                             TileNy = 16
                         });
-                });
-
-            modelBuilder.Entity("Weather.Data.BenchPoint", b =>
-                {
-                    b.HasOne("Weather.Data.BenchLatitude", null)
-                        .WithMany()
-                        .HasForeignKey("LatitudeId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_bench_point_bench_latitude_latitude_id");
-
-                    b.HasOne("Weather.Data.BenchLongitude", null)
-                        .WithMany()
-                        .HasForeignKey("LongitudeId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_bench_point_bench_longitude_longitude_id");
                 });
 
             modelBuilder.Entity("Weather.Data.Dataset", b =>

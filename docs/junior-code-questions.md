@@ -1,5 +1,7 @@
 # Questions for the first import's code
 
+**Update, 4 December 2026:** [`JuniorSchema.sql`](../JuniorSchema.sql) has since been reviewed and answers the schema-structure questions below (Q6, Q8, Q9, Q11–Q13). See **[junior-import-findings.md](junior-import-findings.md)** for the consolidated findings and the shorter list of remaining consumer questions.
+
 **Update, 3 December 2026:** our tiles now store exact float32 values (1,008 MB per MissionLand day, was 676 MB with 16-bit codes). That doesn't change these questions or the replica numbers below. Where the work stands: [handoff.md](handoff.md).
 
 These are for going through the earlier import code. Answers in words are enough; no code needs to be pasted.

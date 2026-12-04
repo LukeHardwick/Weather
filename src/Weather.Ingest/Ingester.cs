@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -21,7 +22,7 @@ internal sealed record UnpairedWindFile(MetOfficeFileName File, string MissingPa
 
 public sealed record IngestSummary(
     string Run, int Concurrency, int Files, int Blocks, int FailedBlocks, int UnpairedWindFiles, long SourceBytes, double WallSeconds,
-    long ReadMsTotal, long EncodeMsTotal, long DbMsTotal, int Tiles, long TileBytes, string Status);
+    long ReadMsTotal, long EncodeMsTotal, long DbMsTotal, long FreezeMs, int Tiles, long TileBytes, string Status);
 
 /// <summary>Loads local Met Office NetCDF files into the tile table, one run (reference time) at a time.</summary>
 public sealed partial class Ingester(
@@ -163,7 +164,7 @@ public sealed partial class Ingester(
             LogBlocksPlanned(0, done.Count);
             var noop = new IngestSummary(
                 runName, concurrency, files.Count, 0, 0, 0, sourceBytes, wall.Elapsed.TotalSeconds,
-                0, 0, 0, 0, 0, run.Status);
+                0, 0, 0, 0, 0, 0, run.Status);
             LogRunDone(noop);
             return noop;
         }
@@ -193,7 +194,7 @@ public sealed partial class Ingester(
                 var name = Path.GetFileName(u.File.Path);
                 var reason = $"Missing matching {u.MissingPartnerCode} for lead {u.File.LeadMinutes} min";
                 LogUnpairedWind(name, u.MissingPartnerCode, u.File.LeadMinutes);
-                await UpsertFileAsync(conn, null, run.Id, name, sizes[u.File.Path], "failed", reason, 0, ct);
+                await UpsertFileAsync(conn, null, run.Id, name, sizes[u.File.Path], "failed", reason, ct);
             }
         }
 
@@ -233,13 +234,54 @@ public sealed partial class Ingester(
         run.Status = DetermineRunStatus(failures, unpaired.Count, hasRemainingFailed);
         run.CompletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        wall.Stop();
+
+        // Freeze and analyse straight after load, before a checkpoint can turn pages into full-page images (review item D7).
+        // Reported separately in FreezeMs so WallSeconds measures load time only.
+        long freezeMs = 0;
+        if (_options.FreezeAfterLoad && work.Count > 0 && run.Status == "complete")
+        {
+            freezeMs = await FreezePartitionAsync(referenceTime, ct);
+        }
 
         var summary = new IngestSummary(
             runName, concurrency, files.Count, work.Count, failures, unpaired.Count, sourceBytes, wall.Elapsed.TotalSeconds,
             metrics.Sum(b => (long)b.ReadMs), metrics.Sum(b => (long)b.EncodeMs), metrics.Sum(b => (long)b.DbMs),
-            metrics.Sum(b => b.Tiles), metrics.Sum(b => b.TileBytes), run.Status);
+            freezeMs, metrics.Sum(b => b.Tiles), metrics.Sum(b => b.TileBytes), run.Status);
         LogRunDone(summary);
         return summary;
+    }
+
+    internal static string PartitionNameFor(DateTime referenceTime)
+    {
+        var utc = referenceTime.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(referenceTime, DateTimeKind.Utc)
+            : referenceTime.ToUniversalTime();
+        return string.Create(CultureInfo.InvariantCulture, $"tile_{utc:yyyyMMdd}");
+    }
+
+    internal async Task<long> FreezePartitionAsync(DateTime referenceTime, CancellationToken ct)
+    {
+        var partition = PartitionNameFor(referenceTime);
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var cmd = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn)
+            {
+                CommandTimeout = 0, // large partitions (e.g. World) can exceed the 300 s default timeout
+            };
+            await cmd.ExecuteNonQueryAsync(ct);
+            sw.Stop();
+            LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
+            return sw.ElapsedMilliseconds;
+        }
+        catch (NpgsqlException ex)
+        {
+            // The run is already committed and marked complete; don't abort summary output or remaining runs.
+            LogPartitionFreezeFailed(ex, partition);
+            return 0;
+        }
     }
 
     internal static string DetermineRunStatus(int failedBlocks, int unpairedWindFiles, bool hasRemainingFailedFiles) =>
@@ -406,7 +448,6 @@ public sealed partial class Ingester(
     /// </summary>
     internal sealed record EncodedBlock(
         List<(short ParameterId, TileBatch Batch)> Batches,
-        IReadOnlyDictionary<string, int> ReadMs,
         int ReadElapsedMs,
         int EncodeElapsedMs) : IDisposable
     {
@@ -457,7 +498,7 @@ public sealed partial class Ingester(
             await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, (short)item.Block, encoded.Batches, ct);
             foreach (var f in item.AllFiles)
             {
-                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, encoded.ReadMs[f.Path], ct);
+                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, ct);
             }
 
             await tx.CommitAsync(ct);
@@ -478,7 +519,6 @@ public sealed partial class Ingester(
         CancellationToken ct)
     {
         // Decode every file of the block (all lead times, and both wind files) in parallel, within the global read cap.
-        var readMs = new ConcurrentDictionary<string, int>();
         var read = Stopwatch.StartNew();
         var slabs = new FieldSlab?[item.Leads.Count][];
         for (var i = 0; i < slabs.Length; i++)
@@ -494,13 +534,7 @@ public sealed partial class Ingester(
                     await reads.WaitAsync(ct);
                     try
                     {
-                        slabs[leadIdx][srcIdx] = await Task.Run(() =>
-                        {
-                            var sw = Stopwatch.StartNew();
-                            var slab = NetCdfFieldReader.ReadSlab(f.Path, range);
-                            readMs[f.Path] = (int)sw.ElapsedMilliseconds;
-                            return slab;
-                        }, ct);
+                        slabs[leadIdx][srcIdx] = await Task.Run(() => NetCdfFieldReader.ReadSlab(f.Path, range), ct);
                     }
                     finally
                     {
@@ -515,7 +549,6 @@ public sealed partial class Ingester(
 
             return new EncodedBlock(
                 batches,
-                readMs,
                 (int)read.ElapsedMilliseconds,
                 (int)encode.ElapsedMilliseconds);
         }
@@ -598,7 +631,7 @@ public sealed partial class Ingester(
             await using var conn = await dataSource.OpenConnectionAsync();
             foreach (var f in item.AllFiles)
             {
-                await UpsertFileAsync(conn, null, runId, Path.GetFileName(f.Path), sizes[f.Path], "failed", error, 0, CancellationToken.None);
+                await UpsertFileAsync(conn, null, runId, Path.GetFileName(f.Path), sizes[f.Path], "failed", error, CancellationToken.None);
             }
         }
         catch (NpgsqlException ex)
@@ -608,20 +641,19 @@ public sealed partial class Ingester(
     }
 
     private static async Task UpsertFileAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, int runId, string fileName, long size,
-        string status, string? error, int readMs, CancellationToken ct)
+        string status, string? error, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("""
-            INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, read_ms, processed_at)
-            VALUES ($1, $2, $3, $4, $5, $6, now())
+            INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
+            VALUES ($1, $2, $3, $4, $5, now())
             ON CONFLICT (run_id, file_name) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
-                status = EXCLUDED.status, error = EXCLUDED.error, read_ms = EXCLUDED.read_ms, processed_at = now()
+                status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
             """, conn, tx);
         cmd.Parameters.AddWithValue(runId);
         cmd.Parameters.AddWithValue(fileName);
         cmd.Parameters.AddWithValue(size);
         cmd.Parameters.AddWithValue(status);
         cmd.Parameters.AddWithValue((object?)error ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(readMs);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
@@ -644,6 +676,12 @@ public sealed partial class Ingester(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not record a failed block in ingested_file")]
     private partial void LogFailureNotRecorded(Exception ex);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Frozen and analysed partition {Partition} in {FreezeMs} ms")]
+    private partial void LogPartitionFrozen(string partition, long freezeMs);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Post-load VACUUM (FREEZE, ANALYZE) failed on partition {Partition}; data load already succeeded")]
+    private partial void LogPartitionFreezeFailed(Exception ex, string partition);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Finished: {Summary}")]
     private partial void LogRunDone(IngestSummary summary);

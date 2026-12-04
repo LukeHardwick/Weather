@@ -25,7 +25,7 @@ internal static class TileFormat
             block smallint NOT NULL, tile_y smallint NOT NULL, tile_x smallint NOT NULL,
             lead_minutes integer[] NOT NULL, level_count smallint NOT NULL,
             data {(format == "bytea" ? "bytea" : "real[]")} NOT NULL,
-            PRIMARY KEY (reference_time, run_id, parameter_id, block, tile_y, tile_x));
+            PRIMARY KEY (run_id, parameter_id, block, tile_y, tile_x, reference_time));
         ALTER TABLE {Table} ALTER COLUMN data SET COMPRESSION lz4;
         """);
 

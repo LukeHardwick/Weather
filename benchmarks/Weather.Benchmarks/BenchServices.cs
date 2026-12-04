@@ -21,6 +21,8 @@ internal static class BenchServices
 
     public static NpgsqlDataSource DataSource => Shared.Value.GetRequiredService<NpgsqlDataSource>();
 
+    public static string RawDir => DataDir("RawDir", "raw");
+
     /// <summary>
     /// A data folder: Benchmarks:{key} from configuration (e.g. the Benchmarks__RawDir environment variable),
     /// else data/{folder} in the nearest parent of the build output.

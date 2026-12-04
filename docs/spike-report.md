@@ -83,7 +83,7 @@ The tile ingester is 144× faster than COPY into the junior's layout and stores 
 
 ### The junior's pipeline, replayed with peak memory
 
-`junior-replica` in the benchmarks project replays the whole pipeline in its own process:
+`junior-replica` (removed on 4 December; findings consolidated in [junior-import-findings.md](junior-import-findings.md)) replayed the whole pipeline in its own process:
 * **Data:** MissionLand, 10 m wind speed and direction, T+0 to T+24, giving 1,728,000 rows. This uses the area rounded out to whole tiles (288×240 cells). The exact box is 278×227 cells, 1,577,650 rows, so per-row scaling below is about 10% generous (round 2, B7).
 * **Reading:** every file is read as a whole-world variable and cropped in memory.
 * **Destination:** the point layout.
@@ -104,7 +104,7 @@ Reported for the original: about 30 GB with EF Core and about 5 GB with binary i
   * every row built in memory before COPY
   * memory counted for the whole machine, PostgreSQL included
 * **Their key holds the latitude and longitude values as `real`, not ids.** This costs a few bytes per row, but matching by float equality is fragile: `real` 43.1 is not equal to a C# `double` 43.1 parameter.
-* `docs/junior-code-questions.md` lists the questions that would pin down the gap.
+* Full consolidated findings (including analysis of [`JuniorSchema.sql`](../JuniorSchema.sql)): [junior-import-findings.md](junior-import-findings.md). The replica and point-layout benchmark code was removed on 4 December once the conclusions were documented.
 
 ### Reading and encoding
 
@@ -117,8 +117,9 @@ Updated 3 December after float32 tiles and memory/GC fixes (**P10** per-level 4 
 | PureHDF: whole-world single-level file | 49.8 ms, 43.5 MB | **49.0 ms, 24.7 MB** | 727 → **455** |
 | Build 270 tiles of a single-level block (6 distinct leads) | — | **71.6 µs, 10.6 KB** | **0** |
 | Build 270 tiles of a pressure-level block | 6.37 ms, 58.6 MB *(1 slab × 6)* | **2.65 ms** *(1 slab × 6)* / **6.69 ms** *(6 distinct slabs)*, **10.6 KB** | 797 → **0** |
-| Wind u/v for a pressure block (6 leads × 37 levels, real angles reset per call) | 46.3 ms median (53.4 ms mean), 117.1 MB | **40.6 ms median (46.7 ms mean), 0 B** | — |
-| Encode full pressure wind block (in-place wind + 540 tiles from 6 distinct leads) | — | **52.6 ms median (58.0 ms mean), 21.3 KB** | — |
+| Wind u/v for a pressure block (6 leads × 37 levels, scalar `Wind.ToComponents` loop: `Math.Sin` + `Math.Cos` in `double`) | — | **79.6 ms median (79.7 ms mean), 0 B** | — |
+| Wind u/v for a pressure block (6 leads × 37 levels, `TensorPrimitives.SinCos` in `float`, real angles reset per call) | 46.3–49.9 ms median (53.4–58.0 ms mean), 117.1 MB *(SIMD out-of-place)* | **40.6 ms median (47.2 ms mean, 1.96× vs scalar), 0 B** *(SIMD in-place)* | — |
+| Encode full pressure wind block (in-place wind + 540 tiles from 6 distinct leads) | — | **52.8 ms median (57.0 ms mean), 21.3 KB** | — |
 
 `memory-profile` (8 concurrent pressure-wind blocks, concurrency 4, simulated 200 ms DB write): peak RSS **1,325 MB → 1,040 MB** (−21.5%), allocated **6.35 GB → 4.55 GB** (−28.3%), Gen2 **69 → 4** (−94.2%), wall **3.39 s → 2.93 s**.
 
@@ -215,13 +216,13 @@ Four reviewers (performance, simplification, correctness, Postgres/data) read th
 | S7 | Benchmark folders come from configuration | |
 | S10 | Verify samples with `Shuffle()` | |
 
-**Round 2:** five reviewers (the four above plus a NuGet package scout) found 7 bugs, including a regression from round 1, plus performance, data and simplification items. An eighth bug (B8, a 30 s command timeout that fails blocks when the database is slow) turned up while testing B2. P15 (measure WAL compression), B2 (concurrent partition creation) and B1 (topping up a partly loaded block) are done. See [review-round-2.md](review-round-2.md).
+**Round 2:** five reviewers (the four above plus a NuGet package scout) found 7 bugs, including a regression from round 1, plus performance, data and simplification items. An eighth bug (B8, a 30 s command timeout that fails blocks when the database is slow) turned up while testing B2. Most ★ items (P2, P9, P10, P15, B1, B2, B5, B6, B8, C5, S11, D10, S12 and D7) are now done. See [review-round-2.md](review-round-2.md).
 
 **Open from round 1:**
-* **Correctness:** C5 (complete runs vs files found), C6 (check grid shape), C7 (lock against concurrent ingests of the same run; different runs on the same day are fixed by B2).
-* **Performance:** P2 (Server GC, pooled buffers), P3 (one read per file), P4 (faster decompression), P6 (SIMD codec, obsolete with float32), and **P7 (banding, needed for the whole world)**.
-* **Postgres/data:** D3 (key runs by dataset and reference time, not coverage), D4 (`block = ANY`, an SQL decode function), D7 (freeze and analyse after load; P15 showed it should run straight after the load), D9 (COPY straight into the partition).
-* **Simplification:** S2 (grid and scheme as EF complex types), S4 (COPY encoded tiles directly), S6 (`PostConfigure` for command-line options), S8 (store LevelType as an enum).
+* **Correctness:** C6 (check grid shape), C7 (lock against concurrent ingests of the same run; different runs on the same day are fixed by B2).
+* **Performance:** P2 Server GC (pooled buffers are done), P3 (one read per file), P4 (faster decompression), and **P7 (banding, needed for the whole world)**.
+* **Postgres/data:** D3 (key runs by dataset and reference time, not coverage), D4 (`block = ANY`; SQL decode functions are done), D9 (COPY straight into the partition).
+* **Simplification:** S2 (grid and scheme as EF complex types), S6 (`PostConfigure` for command-line options), S8 (store LevelType as an enum).
 
 ## Not covered, or known gaps
 

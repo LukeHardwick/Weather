@@ -1,6 +1,6 @@
 # Handoff: Met Office NetCDF → PostgreSQL ingest spike
 
-**Date:** 3 December 2026. **Read this first**, then [spike-report.md](spike-report.md) for the full results.
+**Date:** 4 December 2026. **Read this first**, then [spike-report.md](spike-report.md) for the full results.
 
 ## Where things stand
 
@@ -9,11 +9,11 @@ The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by
 * **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **12.4–12.8 s** (2 runs via `scripts/timed-ingest.sh memgc 2` on 3 Dec with `wal_compression=lz4`, `checkpoint_timeout=15min`, peak RSS 1.24–1.66 GB at concurrency 10; was 13.7–16.3 s before P2/P9/P10).
 * **Storage:** 1,007–1,011 MB in PostgreSQL as 70,470 tile rows.
 * **Accuracy:** `verify` on 60 random files finds every value bit-for-bit identical to the source.
-* **Tests:** all 43 pass (41 unit tests + 2 database tests in `DatabaseTests.cs`, skipped without a connection string), and the build has no warnings.
+* **Tests:** all 47 tests (43 unit tests + 4 database tests in `DatabaseTests.cs`, skipped without a connection string) pass, and the build has no warnings.
 
 On 3 December the tile format changed from 16-bit codes (lossy, 676 MB) to **exact float32 values in a `bytea` column** (1,008 MB), with two SQL functions for reading values.
 
-**From the round-2 review, P2, P9, P10, P15, B1, B2, B5, B6, B8 and C5 are done** (see below). The other ★ items need a decision; see [What to do next](#what-to-do-next).
+**From the round-2 review, P2, P9, P10, P15, B1, B2, B5, B6, B8, C5, S11, D10, S12 and D7 are done** (B3, B4, P6, S13 and B7 are obsolete/retired). Remaining ★ items: **P8, P11, S14–S16**; see [What to do next](#what-to-do-next).
 
 The folder is now a git repository (`main` has the initial snapshot; `.gitignore` keeps out `data/`, `bin/`, `obj/`, `TestResults/`, `BenchmarkDotNet.Artifacts/` and `.DS_Store`).
 
@@ -23,8 +23,9 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
 |---|---|
 | [spike-report.md](spike-report.md) | Results, benchmarks, storage design, round-1 review (updated for float32) |
 | [tile-storage-explained.md](tile-storage-explained.md) | How a tile stores values, how to read them in C# and SQL, and why float32 in `bytea` |
-| [review-round-2.md](review-round-2.md) | Round-2 findings (B/P/D/S items) with a suggested order of work. P15, B2 and B1 are done; the rest wait for a decision. |
-| [junior-code-questions.md](junior-code-questions.md) | Questions about the earlier import (30 GB / 5 GB, 11 minutes). **Still unanswered.** |
+| [review-round-2.md](review-round-2.md) | Round-2 findings (B/P/D/S items) with a suggested order of work. Most ★ items are done; P8, P11 and S14–S16 remain open. |
+| [junior-import-findings.md](junior-import-findings.md) | Consolidated findings from the first-import benchmarks, replay, and [`JuniorSchema.sql`](../JuniorSchema.sql) |
+| [junior-code-questions.md](junior-code-questions.md) | Original questions for the earlier import; schema questions now answered by [`JuniorSchema.sql`](../JuniorSchema.sql) |
 | `README.md` | How to configure, run, test and benchmark |
 
 ## What changed on 3 December
@@ -53,7 +54,7 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
 
 1. **Server settings changed at 10:16 on 3 December.** Until then the local server ran with `wal_compression=off` and `checkpoint_timeout=5min`, because it was started before those lines were added to `docker-compose.yml`. Every measurement before 3 December 10:16 used those settings. It has since been restarted from the file: `wal_compression=lz4`, `checkpoint_timeout=15min`.
    * P15 showed `wal_compression` doesn't change load times. The longer checkpoint timeout may make full-day timings a little steadier. Earlier and later timings should be comparable, but say which settings a number was measured with. No full-day load has been timed on a quiet machine since the restart (see item 11).
-2. **The `TileFloat32` migration was edited after it was first applied locally.** It first used `real[]` and now uses `bytea`. This machine's database was rolled back to `TileFormatV2` and re-applied, and `bench_tile.data` was converted by hand. Any other database that applied the first version should roll back to `TileFormatV2` and update again.
+2. **Migrations were squashed on 4 December (S11).** Any database created under the earlier six-migration history (`Initial` … `TilePartitionLock`) must be recreated (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;` then `dotnet ef database update`).
 3. **The decompression trap in SQL.** Reading a stored `bytea` value many times (`get_byte` in a loop or subquery) can decompress the whole tile on every read: 5.2 s for one tile instead of 19 ms. Copy it once first (`data || ''::bytea`, in a `MATERIALIZED` CTE or a PL/pgSQL variable). This is why `tile_values` is PL/pgSQL; a SQL-language version ran for over 5 minutes on one tile.
 4. **Operator precedence in PostgreSQL:** `|` and `<<` have the same precedence, so `a | b << 8` is `(a | b) << 8`. Put brackets around every shift.
 5. **`WITH ORDINALITY` returns `bigint`;** cast the index to `int` before calling `tile_value`.
@@ -71,7 +72,7 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
   * **Stopped at 10:35 on 3 December** (PostgreSQL first, then `colima stop`) to free memory. Start it again with `colima start`, then `docker-compose up -d` in the repository folder. The data is kept in the `testing_pgdata` volume.
   * Effective settings (since 3 Dec, 10:16): `shared_buffers=1GB`, `max_wal_size=4GB`, `default_toast_compression=lz4`, `wal_compression=lz4`, `checkpoint_timeout=15min`. The `weather` database also has the `pg_walinspect` extension.
 * **Loaded data:** the 2026-12-02 00Z MissionLand run as float32 `bytea`, status `complete`, partition `tile_20261202` (1,011 MB; it was dropped and recreated while testing B2). Last loaded at 10:29 on 3 December by `scripts/timed-ingest.sh` and checked with `verify` on 60 files. No World run is loaded.
-* **Migrations applied:** Initial, AddWorldCoverage, AddBenchPointLayout, TileFormatV2, TileFloat32, TilePartitionLock.
+* **Migrations:** squashed on 4 December into a single `20261204123955_Initial` migration (S11 + D10 + S12 + junior bench tables removed). Recreate the local `weather` database (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;` or recreate the volume) before running `dotnet ef database update`.
 * **Source files:** `data/raw/20261202T0000Z` (1,259 files, 32.6 GB) and `data/samples`.
 * **Stack:** .NET 10.0.5 (Arm64), EF Core 10, Npgsql 10, PureHDF 2.2, BenchmarkDotNet 0.15.8, xunit v3 on Microsoft.Testing.Platform.
 
@@ -134,24 +135,16 @@ dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*WalC
 
 [review-round-2.md](review-round-2.md) lists the ★ items and an order of work. After the float32 change:
 
-* **Done (3 Dec):** P2 (pooled `TileBatch` + direct COPY), P9 (`ReadAndEncodeBlockAsync` scope + `Wind.ToComponentsInPlace`), P10 (per-level 4 MB chunk cache + pooled `FieldSlab`), P15 (WAL compression), B1, B2, B5 (duplicate files), B6 (`verify` filters), B8 (300 s default command timeout + failure DB timing), C5 (unpaired wind leads and remaining failed files block `complete`), plus no-op re-run fix.
+* **Done (3–4 Dec):** P2 (pooled `TileBatch` + direct COPY), P9 (`ReadAndEncodeBlockAsync` scope + `Wind.ToComponentsInPlace`), P10 (per-level 4 MB chunk cache + pooled `FieldSlab`), P15 (WAL compression), B1, B2, B5 (duplicate files), B6 (`verify` filters), B8 (300 s default command timeout + failure DB timing), C5 (unpaired wind leads and remaining failed files block `complete`), plus no-op re-run fix; **S11 + D10** (single squashed `Initial` migration with `(run_id, parameter_id, block, tile_y, tile_x, reference_time)` PK), **S12** (dropped `ingested_file.read_ms`), **D7** (post-load `VACUUM (FREEZE, ANALYZE)` with separate `FreezeMs` reporting), and removal of all junior replica/point-layout code (findings consolidated in [junior-import-findings.md](junior-import-findings.md), keeping [`JuniorSchema.sql`](../JuniorSchema.sql)).
 * **Still open:**
-  * Bugs: B7 (the replica area)
-  * Data: S11 + D10 (squash the six migrations, folding in `TileFloat32` and `TilePartitionLock`), D7 (freeze straight after the load — P15 showed it should run before a checkpoint)
-  * Clean-up: S12–S16
+  * Clean-up: S14, S15 (file finder), S16
   * Writer pipeline & DB tuning: P11, P8
-* **Obsolete:** B3 and B4 (no codec any more), and P6.
+* **Obsolete / retired:** B3 and B4 (no codec), P6 (no codec), S13 (superseded by P10's pooled `FieldSlab : IDisposable`), and B7 (junior replica removed).
 * **Partly done:** D4. The SQL decode functions now exist; `block = ANY` in readers does not.
 
-### 2. Get answers to the junior-code questions
+### 2. Remaining consumer questions
 
-[junior-code-questions.md](junior-code-questions.md) is still unanswered. The answers decide:
-* the read patterns, which set the priority of D4 and D10
-* whether the lat/lon lookup tables must be kept
-* how the 30 GB and 5 GB figures were measured
-* whether the replica needs extending
-
-The replica numbers in that document were measured on the area rounded out to whole tiles (B7, about 10% high), and don't involve the tile format.
+Schema questions are now answered by [`JuniorSchema.sql`](../JuniorSchema.sql) and summarised in [junior-import-findings.md](junior-import-findings.md). Remaining open consumer questions (read patterns, cell-boundary tables, `cloud_layers`/`precipitation_type` derivation, `NaN` expectations, unit conversions) are listed at the end of that document.
 
 ### 3. Re-measure
 

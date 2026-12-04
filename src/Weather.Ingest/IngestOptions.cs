@@ -22,5 +22,11 @@ public sealed class IngestOptions
     /// <summary>Parameter codes to load; empty loads all. Wind u/v codes pull in their speed and direction files.</summary>
     public IList<string> Parameters { get; init; } = [];
 
+    /// <summary>
+    /// Run VACUUM (FREEZE, ANALYZE) on the day's tile partition immediately after a completed load (review item D7).
+    /// Freezing before a checkpoint writes ~97-98% less WAL than freezing later.
+    /// </summary>
+    public bool FreezeAfterLoad { get; set; } = true;
+
     public int EffectiveConcurrency => Concurrency > 0 ? Concurrency : Environment.ProcessorCount;
 }
