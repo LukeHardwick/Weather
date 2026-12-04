@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Npgsql;
+using Weather.Core;
 using Weather.Data;
 
 namespace Weather.Tests;
@@ -53,6 +54,56 @@ public sealed class PartitionTests : IAsyncLifetime
 
         await using var check = _dataSource.CreateCommand($"SELECT to_regclass('{Partition}') IS NOT NULL");
         Assert.True((bool)(await check.ExecuteScalarAsync(ct))!);
+    }
+
+    [Fact]
+    public async Task TileCopyWriter_BatchOverload_RoundTripsPooledMultiSlabTiles()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scheme = new TileScheme(2, 2, 6);
+        var range = new CellRange(0, 1, 0, 5); // 2 rows x 6 cols -> 3 tiles (16 bytes each)
+        float[] fieldA = [1.25f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, -0f, 42.5f, 7f, 8f, 9f, 10f, 11f, 12f];
+        float[] fieldB = [-10f, -20f, -30f, -40f, -50f, -60f, -70f, -80f, -90f, -100f, -110f, -120f];
+
+        // maxSlabBytes = 32 forces 3 tiles of 16 bytes across 2 slabs (2 + 1), exercising non-zero slices and multiple slabs.
+        using var batchA = TileBuilder.Build(scheme, range, [0], [[fieldA]], maxSlabBytes: 32);
+        using var batchB = TileBuilder.Build(scheme, range, [0], [[fieldB]], maxSlabBytes: 32);
+        Assert.Equal(2, batchA.SlabCount);
+
+        var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await using var conn = await _dataSource!.OpenConnectionAsync(ct);
+        await using (var create = new NpgsqlCommand("CREATE TEMP TABLE tile_copy_test (LIKE tile)", conn))
+        {
+            await create.ExecuteNonQueryAsync(ct);
+        }
+
+        var written = await TileCopyWriter.CopyAsync(
+            conn, "tile_copy_test", refTime, runId: 7, block: 2,
+            [(ParameterId: (short)10, Batch: batchA), (ParameterId: (short)11, Batch: batchB)], ct);
+        Assert.Equal(6UL, written);
+
+        await using var cmd = new NpgsqlCommand(
+            "SELECT reference_time, run_id, block, parameter_id, tile_y, tile_x, lead_minutes, level_count, data FROM tile_copy_test ORDER BY parameter_id, tile_y, tile_x", conn);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var expected = new[] { ((short)10, batchA), ((short)11, batchB) }
+            .SelectMany(p => p.Item2.Tiles.Select(t => (ParamId: p.Item1, Tile: t)))
+            .ToList();
+        var seen = 0;
+        while (await reader.ReadAsync(ct))
+        {
+            var (paramId, tile) = expected[seen++];
+            Assert.Equal(refTime, reader.GetDateTime(0).ToUniversalTime());
+            Assert.Equal(7, reader.GetInt32(1));
+            Assert.Equal((short)2, reader.GetInt16(2));
+            Assert.Equal(paramId, reader.GetInt16(3));
+            Assert.Equal(tile.TileY, reader.GetInt16(4));
+            Assert.Equal(tile.TileX, reader.GetInt16(5));
+            Assert.Equal(tile.LeadMinutes, reader.GetFieldValue<int[]>(6));
+            Assert.Equal(tile.LevelCount, reader.GetInt16(7));
+            Assert.Equal(tile.Data.ToArray(), reader.GetFieldValue<byte[]>(8));
+        }
+
+        Assert.Equal(expected.Count, seen);
     }
 
     private static async Task EnsurePartitionAsync(NpgsqlConnection conn, DateTime referenceTime, CancellationToken ct)

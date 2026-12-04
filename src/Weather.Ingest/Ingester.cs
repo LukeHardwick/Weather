@@ -400,71 +400,37 @@ public sealed partial class Ingester(
             ? source with { VariableName = "eastward_wind", StandardName = "eastward_wind", Units = "m s-1" }
             : source with { VariableName = "northward_wind", StandardName = "northward_wind", Units = "m s-1" };
 
+    /// <summary>
+    /// Encoded tiles for one block, holding only pooled byte buffers so raw NetCDF float slabs can be returned
+    /// to <see cref="System.Buffers.ArrayPool{T}.Shared"/> before any database I/O starts (review items P2 and P9).
+    /// </summary>
+    internal sealed record EncodedBlock(
+        List<(short ParameterId, TileBatch Batch)> Batches,
+        IReadOnlyDictionary<string, int> ReadMs,
+        int ReadElapsedMs,
+        int EncodeElapsedMs) : IDisposable
+    {
+        public int TileCount => Batches.Sum(b => b.Batch.Count);
+        public long TileBytes => Batches.Sum(b => b.Batch.TotalDataBytes);
+
+        public void Dispose()
+        {
+            foreach (var (_, batch) in Batches)
+            {
+                batch.Dispose();
+            }
+        }
+    }
+
     private async Task<BlockMetric> ProcessBlockAsync(WorkItem item, ModelRun run, Dictionary<string, short> parameterIds,
         CellRange range, TileScheme scheme, Dictionary<string, long> sizes, SemaphoreSlim reads, Stopwatch dbTime, CancellationToken ct)
     {
-        // Decode every file of the block (all lead times, and both wind files) in parallel, within the global read cap.
-        var readMs = new ConcurrentDictionary<string, int>();
-        var read = Stopwatch.StartNew();
-        var slabs = await Task.WhenAll(item.Leads.Select(lead =>
-            Task.WhenAll(lead.Select(async f =>
-            {
-                await reads.WaitAsync(ct);
-                try
-                {
-                    return await Task.Run(() =>
-                    {
-                        var sw = Stopwatch.StartNew();
-                        var slab = NetCdfFieldReader.ReadSlab(f.Path, range);
-                        readMs[f.Path] = (int)sw.ElapsedMilliseconds;
-                        return slab;
-                    }, ct);
-                }
-                finally
-                {
-                    reads.Release();
-                }
-            }))));
-        read.Stop();
-
-        var encode = Stopwatch.StartNew();
-        var leadMinutes = item.Leads.Select(l => l[0].LeadMinutes).ToArray();
-        var outputs = new List<(string Code, List<float[][]> Leads)>();
-        if (item.IsWind)
-        {
-            var uLeads = new List<float[][]>();
-            var vLeads = new List<float[][]>();
-            foreach (var lead in slabs)
-            {
-                var (u, v) = ToComponents(lead[0].Values, lead[1].Values);
-                uLeads.Add(u);
-                vLeads.Add(v);
-            }
-
-            outputs.Add((item.OutputCodes[0], uLeads));
-            outputs.Add((item.OutputCodes[1], vLeads));
-        }
-        else
-        {
-            outputs.Add((item.OutputCodes[0], [.. slabs.Select(l => l[0].Values)]));
-        }
-
-        var rows = new List<Tile>();
-        foreach (var (code, leads) in outputs)
-        {
-            var parameterId = parameterIds[code];
-            foreach (var t in TileBuilder.Build(scheme, range, leadMinutes, leads))
-            {
-                rows.Add(new Tile
-                {
-                    ReferenceTime = run.ReferenceTime, RunId = run.Id, ParameterId = parameterId, Block = (short)item.Block,
-                    TileY = (short)t.TileY, TileX = (short)t.TileX, LeadMinutes = t.LeadMinutes, LevelCount = (short)t.LevelCount,
-                    Data = t.Data
-                });
-            }
-        }
-
-        encode.Stop();
+        // Keep reading and encoding in their own method so raw float slabs cannot stay rooted on this async
+        // state machine across the database awaits (review item P9).
+        using var encoded = await ReadAndEncodeBlockAsync(item, parameterIds, range, scheme, reads, ct);
+        var tileCount = encoded.TileCount;
+        var tileBytes = encoded.TileBytes;
+        var paramIds = encoded.Batches.Select(b => b.ParameterId).ToArray();
 
         // Replace this block's tiles and record its files in one transaction.
         dbTime.Start();
@@ -484,14 +450,14 @@ public sealed partial class Ingester(
                 del.Parameters.AddWithValue(run.ReferenceTime);
                 del.Parameters.AddWithValue(run.Id);
                 del.Parameters.AddWithValue((short)item.Block);
-                del.Parameters.AddWithValue(rows.Select(r => r.ParameterId).Distinct().ToArray());
+                del.Parameters.AddWithValue(paramIds);
                 await del.ExecuteNonQueryAsync(ct);
             }
 
-            await TileCopyWriter.CopyAsync(conn, "tile", rows, ct);
+            await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, (short)item.Block, encoded.Batches, ct);
             foreach (var f in item.AllFiles)
             {
-                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, readMs[f.Path], ct);
+                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, encoded.ReadMs[f.Path], ct);
             }
 
             await tx.CommitAsync(ct);
@@ -499,27 +465,130 @@ public sealed partial class Ingester(
 
         dbTime.Stop();
 
-        return new BlockMetric(item.AllFiles.Count(), (int)read.ElapsedMilliseconds, (int)encode.ElapsedMilliseconds,
-            (int)dbTime.ElapsedMilliseconds, rows.Count, rows.Sum(r => (long)r.Data.Length));
+        return new BlockMetric(item.AllFiles.Count(), encoded.ReadElapsedMs, encoded.EncodeElapsedMs,
+            (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);
     }
 
-    private static (float[][] U, float[][] V) ToComponents(float[][] speed, float[][] direction)
+    internal static async Task<EncodedBlock> ReadAndEncodeBlockAsync(
+        WorkItem item,
+        IReadOnlyDictionary<string, short> parameterIds,
+        CellRange range,
+        TileScheme scheme,
+        SemaphoreSlim reads,
+        CancellationToken ct)
     {
-        if (speed.Length != direction.Length)
+        // Decode every file of the block (all lead times, and both wind files) in parallel, within the global read cap.
+        var readMs = new ConcurrentDictionary<string, int>();
+        var read = Stopwatch.StartNew();
+        var slabs = new FieldSlab?[item.Leads.Count][];
+        for (var i = 0; i < slabs.Length; i++)
         {
-            throw new InvalidDataException($"Wind speed has {speed.Length} levels but direction has {direction.Length}.");
+            slabs[i] = new FieldSlab?[item.Leads[i].Length];
         }
 
-        var u = new float[speed.Length][];
-        var v = new float[speed.Length][];
-        for (var k = 0; k < speed.Length; k++)
+        try
         {
-            u[k] = new float[speed[k].Length];
-            v[k] = new float[speed[k].Length];
-            Wind.ToComponents(speed[k], direction[k], u[k], v[k]);
+            await Task.WhenAll(item.Leads.Select((lead, leadIdx) =>
+                Task.WhenAll(lead.Select(async (f, srcIdx) =>
+                {
+                    await reads.WaitAsync(ct);
+                    try
+                    {
+                        slabs[leadIdx][srcIdx] = await Task.Run(() =>
+                        {
+                            var sw = Stopwatch.StartNew();
+                            var slab = NetCdfFieldReader.ReadSlab(f.Path, range);
+                            readMs[f.Path] = (int)sw.ElapsedMilliseconds;
+                            return slab;
+                        }, ct);
+                    }
+                    finally
+                    {
+                        reads.Release();
+                    }
+                }))));
+            read.Stop();
+
+            var encode = Stopwatch.StartNew();
+            var batches = EncodeSlabs(item, slabs!, parameterIds, range, scheme);
+            encode.Stop();
+
+            return new EncodedBlock(
+                batches,
+                readMs,
+                (int)read.ElapsedMilliseconds,
+                (int)encode.ElapsedMilliseconds);
+        }
+        finally
+        {
+            foreach (var lead in slabs)
+            {
+                foreach (var slab in lead)
+                {
+                    slab?.Dispose();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Encodes one block's slabs into pooled <see cref="TileBatch"/>es.
+    /// For wind work items, converts speed and direction slabs to u/v components in place (mutating caller buffers).
+    /// </summary>
+    internal static List<(short ParameterId, TileBatch Batch)> EncodeSlabs(
+        WorkItem item,
+        FieldSlab[][] slabs,
+        IReadOnlyDictionary<string, short> parameterIds,
+        CellRange range,
+        TileScheme scheme)
+    {
+        var leadMinutes = item.Leads.Select(l => l[0].LeadMinutes).ToArray();
+        if (item.IsWind)
+        {
+            foreach (var lead in slabs)
+            {
+                ConvertWindInPlace(lead[0], lead[1]);
+            }
         }
 
-        return (u, v);
+        var batches = new List<(short ParameterId, TileBatch Batch)>(item.OutputCodes.Length);
+        var outputLeads = new FieldSlab[slabs.Length];
+        try
+        {
+            for (var o = 0; o < item.OutputCodes.Length; o++)
+            {
+                for (var i = 0; i < slabs.Length; i++)
+                {
+                    outputLeads[i] = slabs[i][o];
+                }
+
+                batches.Add((parameterIds[item.OutputCodes[o]], TileBuilder.Build(scheme, range, leadMinutes, outputLeads)));
+            }
+
+            return batches;
+        }
+        catch
+        {
+            foreach (var (_, batch) in batches)
+            {
+                batch.Dispose();
+            }
+
+            throw;
+        }
+    }
+
+    internal static void ConvertWindInPlace(FieldSlab speed, FieldSlab direction)
+    {
+        if (speed.LevelCount != direction.LevelCount)
+        {
+            throw new InvalidDataException($"Wind speed has {speed.LevelCount} levels but direction has {direction.LevelCount}.");
+        }
+
+        for (var k = 0; k < speed.LevelCount; k++)
+        {
+            Wind.ToComponentsInPlace(speed.LevelSpan(k), direction.LevelSpan(k));
+        }
     }
 
     private async Task RecordFailureAsync(int runId, WorkItem item, Dictionary<string, long> sizes, string error)

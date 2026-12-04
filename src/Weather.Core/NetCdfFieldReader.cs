@@ -1,3 +1,4 @@
+using System.Buffers;
 using PureHDF;
 using PureHDF.Selections;
 using PureHDF.VOL.Native;
@@ -30,8 +31,58 @@ public sealed record FieldInfo(
     int Ny,
     int Nx);
 
-/// <summary>A cropped block of one field: Values[level][row * Cols + col] for the rows/cols in Range.</summary>
-public sealed record FieldSlab(FieldInfo Info, CellRange Range, float[][] Values);
+/// <summary>
+/// A cropped block of one field backed by a single pooled float buffer.
+/// <see cref="LevelSpan"/> and <see cref="Level"/> return [row * Cols + col] floats for a level.
+/// Dispose to return the buffer to <see cref="ArrayPool{T}.Shared"/>.
+/// </summary>
+public sealed class FieldSlab : IDisposable
+{
+    private float[]? _buffer;
+
+    internal FieldSlab(FieldInfo info, CellRange range, int levelCount, int cellsPerLevel, float[] buffer)
+    {
+        Info = info;
+        Range = range;
+        LevelCount = levelCount;
+        CellsPerLevel = cellsPerLevel;
+        _buffer = buffer;
+    }
+
+    public FieldInfo Info { get; }
+    public CellRange Range { get; }
+    public int LevelCount { get; }
+    public int CellsPerLevel { get; }
+
+    public Span<float> LevelSpan(int level) => GetBuffer(level).AsSpan(level * CellsPerLevel, CellsPerLevel);
+
+    /// <summary>
+    /// Returns a <see cref="Memory{T}"/> view over level <paramref name="level"/>'s values.
+    /// The returned view is backed by a pooled array and is valid only while this <see cref="FieldSlab"/> is undisposed.
+    /// </summary>
+    public Memory<float> Level(int level) => GetBuffer(level).AsMemory(level * CellsPerLevel, CellsPerLevel);
+
+    public void Dispose()
+    {
+        var buffer = Interlocked.Exchange(ref _buffer, null);
+        if (buffer is not null)
+        {
+            ArrayPool<float>.Shared.Return(buffer);
+        }
+    }
+
+    private float[] GetBuffer(int level)
+    {
+        var buffer = _buffer;
+        ObjectDisposedException.ThrowIf(buffer is null, this);
+        if ((uint)level >= (uint)LevelCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(level));
+        }
+
+        return buffer;
+    }
+}
 
 /// <summary>Reads Met Office NetCDF-4 files with PureHDF (no native libraries).</summary>
 public static class NetCdfFieldReader
@@ -49,7 +100,7 @@ public static class NetCdfFieldReader
         return ReadInfo(file);
     }
 
-    private static FieldInfo ReadInfo(PureHDF.VOL.Native.NativeFile file)
+    internal static FieldInfo ReadInfo(NativeFile file)
     {
         // The main variable is the one that carries a grid_mapping attribute.
         var dataset = file.Children()
@@ -89,28 +140,58 @@ public static class NetCdfFieldReader
         return ReadSlab(file, range);
     }
 
-    private static FieldSlab ReadSlab(PureHDF.VOL.Native.NativeFile file, CellRange range)
+    private static FieldSlab ReadSlab(NativeFile file, CellRange range)
     {
+        if (range.I0 < 0 || range.J0 < 0 || range.Rows <= 0 || range.Cols <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(range), "Cell range must have non-negative origin and positive dimensions.");
+        }
+
         var info = ReadInfo(file);
         var dataset = (NativeDataset)file.Dataset(info.VariableName);
         var nLevels = Math.Max(1, info.Levels.Length);
-        var cells = range.Rows * range.Cols;
-        var values = new float[nLevels][];
+        var cells = checked(range.Rows * range.Cols);
+        var totalFloats = checked(nLevels * cells);
 
-        // PureHDF's default chunk cache (~1 MB) holds ~16 of these files' 128x128 float chunks, but one row of
-        // the global grid spans 20 chunks, so a large selection decompresses the same chunks again and again
-        // (whole-world field: ~6.5 s). A 64 MB cache makes it ~60 ms and does not slow small reads.
-        var access = new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(4099, 64 * 1024 * 1024));
-
-        for (var k = 0; k < nLevels; k++)
+        var buffer = ArrayPool<float>.Shared.Rent(totalFloats);
+        try
         {
-            Selection selection = info.LevelType == LevelType.SingleLevel
-                ? new HyperslabSelection(2, [(ulong)range.I0, (ulong)range.J0], [(ulong)range.Rows, (ulong)range.Cols])
-                : new HyperslabSelection(3, [(ulong)k, (ulong)range.I0, (ulong)range.J0], [1, (ulong)range.Rows, (ulong)range.Cols]);
-            values[k] = dataset.Read<float[]>(access, selection, memoryDims: [(ulong)cells]);
-        }
+            // PureHDF's default chunk cache (~1 MB) holds ~16 of these files' 128x128 float chunks, but one row of
+            // the global grid spans 20 chunks, so a large selection decompresses the same chunks again and again
+            // (whole-world field: ~6.5 s). Sharing one 64 MB cache across all 37 levels kept every level's chunks
+            // alive until the whole file finished and promoted them into Gen2 (review item P10).
+            // A 4 MB cache holds ~64 chunks (3x one global row band); using a fresh cache per level when chunks do
+            // not span levels drops each level's chunks immediately instead of retaining them across the file.
+            // If a dataset's chunks span multiple levels, keep a 64 MB shared cache so cross-level chunks don't thrash.
+            const int PerLevelCacheSlots = 251;
+            const ulong PerLevelCacheBytes = 4 * 1024 * 1024;
+            const int SharedCacheSlots = 4099;
+            const ulong SharedCacheBytes = 64 * 1024 * 1024;
 
-        return new FieldSlab(info, range, values);
+            var chunksSpanLevels = info.LevelType != LevelType.SingleLevel
+                && dataset.Layout.Chunks is { Length: > 0 } chunks
+                && chunks[0] > 1;
+            H5DatasetAccess? sharedAccess = chunksSpanLevels
+                ? new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(SharedCacheSlots, SharedCacheBytes))
+                : null;
+
+            for (var k = 0; k < nLevels; k++)
+            {
+                var access = sharedAccess
+                    ?? new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(PerLevelCacheSlots, PerLevelCacheBytes));
+                Selection selection = info.LevelType == LevelType.SingleLevel
+                    ? new HyperslabSelection(2, [(ulong)range.I0, (ulong)range.J0], [(ulong)range.Rows, (ulong)range.Cols])
+                    : new HyperslabSelection(3, [(ulong)k, (ulong)range.I0, (ulong)range.J0], [1, (ulong)range.Rows, (ulong)range.Cols]);
+                dataset.Read(access, buffer.AsSpan(k * cells, cells), fileSelection: selection, memoryDims: [(ulong)cells]);
+            }
+
+            return new FieldSlab(info, range, nLevels, cells, buffer);
+        }
+        catch
+        {
+            ArrayPool<float>.Shared.Return(buffer);
+            throw;
+        }
     }
 
     private static string? StringAttr(IH5Object obj, string name) =>

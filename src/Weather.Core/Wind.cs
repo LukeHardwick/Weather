@@ -16,7 +16,10 @@ public static class Wind
         return ((float)(-speed * Math.Sin(rad)), (float)(-speed * Math.Cos(rad)));
     }
 
-    /// <summary>Vectorised form of <see cref="ToComponents(float, float)"/> for whole fields.</summary>
+    /// <summary>
+    /// Vectorised form of <see cref="ToComponents(float, float)"/> for whole fields.
+    /// Outputs <paramref name="u"/> and <paramref name="v"/> must not overlap each other, but either may overlap the inputs.
+    /// </summary>
     public static void ToComponents(ReadOnlySpan<float> speed, ReadOnlySpan<float> fromDirectionDeg, Span<float> u, Span<float> v)
     {
         var n = speed.Length;
@@ -25,22 +28,52 @@ public static class Wind
             throw new ArgumentException("Speed, direction, u and v must have the same length.");
         }
 
-        var buffer = ArrayPool<float>.Shared.Rent(n);
+        if (n == 0)
+        {
+            return;
+        }
+
+        if (u.Overlaps(v))
+        {
+            throw new ArgumentException("u and v buffers must not overlap.");
+        }
+
+        // After converting fromDirectionDeg into radians (pooled scratch), speed is the only live input
+        // and u/v are disjoint. Stage sin/cos into scratch only for outputs that overlap speed.
+        var stageU = u.Overlaps(speed);
+        var stageV = v.Overlaps(speed);
+        var scratch = ArrayPool<float>.Shared.Rent(checked((1 + (stageU ? 1 : 0) + (stageV ? 1 : 0)) * n));
         try
         {
-            var radians = buffer.AsSpan(0, n);
+            var radians = scratch.AsSpan(0, n);
+            var offset = n;
+            var sin = stageU ? scratch.AsSpan(offset, n) : u;
+            if (stageU)
+            {
+                offset += n;
+            }
+
+            var cos = stageV ? scratch.AsSpan(offset, n) : v;
+
             TensorPrimitives.Multiply(fromDirectionDeg, MathF.PI / 180f, radians);
-            TensorPrimitives.SinCos(radians, u, v);
-            TensorPrimitives.Multiply(u, speed, u);
-            TensorPrimitives.Negate(u, u);
-            TensorPrimitives.Multiply(v, speed, v);
-            TensorPrimitives.Negate(v, v);
+            TensorPrimitives.SinCos(radians, sin, cos);
+            TensorPrimitives.Multiply(sin, speed, sin);
+            TensorPrimitives.Multiply(cos, speed, cos);
+            TensorPrimitives.Negate(sin, u);
+            TensorPrimitives.Negate(cos, v);
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(buffer);
+            ArrayPool<float>.Shared.Return(scratch);
         }
     }
+
+    /// <summary>
+    /// Converts speed and meteorological direction to u (eastward) and v (northward) components in place,
+    /// overwriting <paramref name="speedToU"/> with u and <paramref name="directionToV"/> with v.
+    /// </summary>
+    public static void ToComponentsInPlace(Span<float> speedToU, Span<float> directionToV) =>
+        ToComponents(speedToU, directionToV, speedToU, directionToV);
 
     public static (double Speed, double FromDirectionDeg) FromComponents(double u, double v)
     {

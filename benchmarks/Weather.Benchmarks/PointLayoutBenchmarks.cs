@@ -123,8 +123,10 @@ internal static class PointData
         var world = new CellRange(0, 1919, 0, 2559);
         foreach (var (speedPath, dirPath, valid) in pairs)
         {
-            var speed = NetCdfFieldReader.ReadSlab(speedPath, world).Values[0];
-            var dir = NetCdfFieldReader.ReadSlab(dirPath, world).Values[0];
+            using var speedSlab = NetCdfFieldReader.ReadSlab(speedPath, world);
+            using var dirSlab = NetCdfFieldReader.ReadSlab(dirPath, world);
+            var speed = speedSlab.Level(0);
+            var dir = dirSlab.Level(0);
             for (var i = 0; i < 1920; i++)
             {
                 for (var j = 0; j < 2560; j++)
@@ -134,8 +136,8 @@ internal static class PointData
                         LatitudeId = (short)i,
                         LongitudeId = (short)j,
                         ValidTime = valid,
-                        WindSpeed = speed[i * 2560 + j],
-                        WindDirection = dir[i * 2560 + j]
+                        WindSpeed = speed.Span[i * 2560 + j],
+                        WindDirection = dir.Span[i * 2560 + j]
                     };
                 }
             }

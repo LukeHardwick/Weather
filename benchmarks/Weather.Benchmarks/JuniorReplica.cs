@@ -27,7 +27,7 @@ internal static class JuniorReplica
         PointData.EnsureLookupTables();
         BenchData.Execute("TRUNCATE bench_point");
 
-        using var sampler = new PeakMemorySampler();
+        using var sampler = new PeakMemorySampler(intervalMs: 50);
         var gcBefore = (Gen0: GC.CollectionCount(0), Gen1: GC.CollectionCount(1), Gen2: GC.CollectionCount(2));
         var allocatedBefore = GC.GetTotalAllocatedBytes();
         var wall = Stopwatch.StartNew();
@@ -41,7 +41,7 @@ internal static class JuniorReplica
 
         Console.WriteLine($"""
             mode={mode} rows={rows:N0} files={pairs.Count * 2} wall={wall.Elapsed.TotalSeconds:F1}s
-            peak working set={sampler.PeakBytes / 1e9:F2} GB  allocated={(GC.GetTotalAllocatedBytes() - allocatedBefore) / 1e9:F2} GB
+            peak working set={sampler.PeakWorkingSetBytes / 1e9:F2} GB  allocated={(GC.GetTotalAllocatedBytes() - allocatedBefore) / 1e9:F2} GB
             gc gen0={GC.CollectionCount(0) - gcBefore.Gen0} gen1={GC.CollectionCount(1) - gcBefore.Gen1} gen2={GC.CollectionCount(2) - gcBefore.Gen2}
             """);
         return 0;
@@ -54,8 +54,10 @@ internal static class JuniorReplica
         var world = new CellRange(0, grid.Ny - 1, 0, grid.Nx - 1);
         foreach (var (speedPath, dirPath, valid) in pairs)
         {
-            var speed = NetCdfFieldReader.ReadSlab(speedPath, world).Values[0];
-            var dir = NetCdfFieldReader.ReadSlab(dirPath, world).Values[0];
+            using var speedSlab = NetCdfFieldReader.ReadSlab(speedPath, world);
+            using var dirSlab = NetCdfFieldReader.ReadSlab(dirPath, world);
+            var speed = speedSlab.Level(0);
+            var dir = dirSlab.Level(0);
             for (var i = range.I0; i <= range.I1; i++)
             {
                 for (var j = range.J0; j <= range.J1; j++)
@@ -65,8 +67,8 @@ internal static class JuniorReplica
                         LatitudeId = (short)i,
                         LongitudeId = (short)j,
                         ValidTime = valid,
-                        WindSpeed = speed[i * grid.Nx + j],
-                        WindDirection = dir[i * grid.Nx + j]
+                        WindSpeed = speed.Span[i * grid.Nx + j],
+                        WindDirection = dir.Span[i * grid.Nx + j]
                     };
                 }
             }
@@ -130,34 +132,5 @@ internal static class JuniorReplica
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync();
-    }
-
-    /// <summary>Samples this process's working set every 50 ms and keeps the highest value.</summary>
-    private sealed class PeakMemorySampler : IDisposable
-    {
-        private readonly Timer _timer;
-        private long _peak;
-
-        public PeakMemorySampler() => _timer = new Timer(_ => Sample(), null, 0, 50);
-
-        public long PeakBytes
-        {
-            get
-            {
-                Sample();
-                return Interlocked.Read(ref _peak);
-            }
-        }
-
-        public void Dispose() => _timer.Dispose();
-
-        private void Sample()
-        {
-            var now = Environment.WorkingSet;
-            long seen;
-            while (now > (seen = Interlocked.Read(ref _peak)) && Interlocked.CompareExchange(ref _peak, now, seen) != seen)
-            {
-            }
-        }
     }
 }

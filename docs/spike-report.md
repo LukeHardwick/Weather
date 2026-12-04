@@ -108,17 +108,23 @@ Reported for the original: about 30 GB with EF Core and about 5 GB with binary i
 
 ### Reading and encoding
 
-| Operation | Time | Allocated | Gen2 per 1k ops |
-|---|---|---|---|
-| PureHDF: read the MissionLand crop, single-level file | 2.7 ms | 1.2 MB | 8 |
-| PureHDF: read the MissionLand crop, 37-level file | 84 ms | 43.5 MB | 833 |
-| PureHDF: read a whole-world single-level file | 53 ms | 43.5 MB | 700 |
-| Encode one pressure tile (16×16×37×6), 16-bit codec (removed 3 Dec) | 94 µs | 111 KB | 6 |
-| Decode one pressure tile, 16-bit codec (removed 3 Dec) | 56 µs | 222 KB | 24 |
-| Build the 270 tiles of a pressure-level block (16-bit; not re-run with float32) | 32 ms | 29.5 MB | 688 |
+Updated 3 December after float32 tiles and memory/GC fixes (**P10** per-level 4 MB chunk cache + pooled `FieldSlab`, **P2** multi-slab pooled `TileBatch`, **P9** in-place wind + slab disposal before DB I/O):
 
-PureHDF's default chunk cache (about 1 MB) thrashes on large reads. Passing a 64 MB `SimpleReadingChunkCache` fixed it: the values match h5py exactly.
-The Gen2 counts come from arrays over 85 KB, which go on the large-object heap; see review item P2.
+| Operation | Before (float32 baseline) | After (P2/P9/P10) | Gen2 / 1k ops (before → after) |
+|---|---|---|---|
+| PureHDF: MissionLand crop, single-level file | 2.44 ms, 1.23 MB | **2.42 ms, 0.96 MB** | 7.8 → **0** |
+| PureHDF: MissionLand crop, 37-level file | 76.8 ms, 43.5 MB | **75.5 ms, 33.7 MB** | 857 → **0** *(429 with chunk cache alone)* |
+| PureHDF: whole-world single-level file | 49.8 ms, 43.5 MB | **49.0 ms, 24.7 MB** | 727 → **455** |
+| Build 270 tiles of a single-level block (6 distinct leads) | — | **71.6 µs, 10.6 KB** | **0** |
+| Build 270 tiles of a pressure-level block | 6.37 ms, 58.6 MB *(1 slab × 6)* | **2.65 ms** *(1 slab × 6)* / **6.69 ms** *(6 distinct slabs)*, **10.6 KB** | 797 → **0** |
+| Wind u/v for a pressure block (6 leads × 37 levels, real angles reset per call) | 46.3 ms median (53.4 ms mean), 117.1 MB | **40.6 ms median (46.7 ms mean), 0 B** | — |
+| Encode full pressure wind block (in-place wind + 540 tiles from 6 distinct leads) | — | **52.6 ms median (58.0 ms mean), 21.3 KB** | — |
+
+`memory-profile` (8 concurrent pressure-wind blocks, concurrency 4, simulated 200 ms DB write): peak RSS **1,325 MB → 1,040 MB** (−21.5%), allocated **6.35 GB → 4.55 GB** (−28.3%), Gen2 **69 → 4** (−94.2%), wall **3.39 s → 2.93 s**.
+
+Full-day MissionLand ingest (`scripts/timed-ingest.sh memgc 2`, concurrency 10, `wal_compression=lz4`, `checkpoint_timeout=15min`): **12.81 s** (1.66 GB RSS) and **12.44 s** (1.24 GB RSS) vs 13.66–16.25 s before; `verify --files 60` bit-for-bit identical. At concurrency 10 (before P8), up to 10 pressure blocks still overlap their read phases simultaneously, which accounts for the 1.24–1.66 GB RSS range.
+
+PureHDF's default chunk cache (about 1 MB) thrashes on large reads. Using a per-level 4 MB `SimpleReadingChunkCache` (when chunks do not span levels; 64 MB shared cache if chunks span levels) avoids thrashing on global reads without retaining every level's chunks into Gen2; pooling `FieldSlab` and `TileBatch` (64 MiB-capped slabs) via `ArrayPool<T>.Shared` removes the 85 KB+ LOH allocations.
 
 ### WAL compression (P15)
 

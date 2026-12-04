@@ -82,3 +82,47 @@ internal static class BenchServices
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
     }
 }
+
+/// <summary>Samples this process's working set and managed heap on a timer and keeps the highest values.</summary>
+internal sealed class PeakMemorySampler : IDisposable
+{
+    private readonly Timer _timer;
+    private long _peakWorkingSet;
+    private long _peakManaged;
+
+    public PeakMemorySampler(int intervalMs = 20) => _timer = new Timer(_ => Sample(), null, 0, intervalMs);
+
+    public long PeakWorkingSetBytes
+    {
+        get
+        {
+            Sample();
+            return Interlocked.Read(ref _peakWorkingSet);
+        }
+    }
+
+    public long PeakManagedBytes
+    {
+        get
+        {
+            Sample();
+            return Interlocked.Read(ref _peakManaged);
+        }
+    }
+
+    public void Dispose() => _timer.Dispose();
+
+    private void Sample()
+    {
+        UpdateMax(ref _peakWorkingSet, Environment.WorkingSet);
+        UpdateMax(ref _peakManaged, GC.GetTotalMemory(forceFullCollection: false));
+    }
+
+    private static void UpdateMax(ref long target, long value)
+    {
+        long seen;
+        while (value > (seen = Interlocked.Read(ref target)) && Interlocked.CompareExchange(ref target, value, seen) != seen)
+        {
+        }
+    }
+}

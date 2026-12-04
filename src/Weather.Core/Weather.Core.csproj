@@ -5,4 +5,9 @@
     <PackageReference Include="System.Numerics.Tensors" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Weather.Tests" />
+    <InternalsVisibleTo Include="Weather.Benchmarks" />
+  </ItemGroup>
+
 </Project>

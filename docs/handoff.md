@@ -6,14 +6,14 @@
 
 The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area.
 
-* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in about 14–16 s when the machine is otherwise quiet. It hasn't been re-timed in quiet conditions since B1/B2 and the server restart; see [Things that will catch you out](#things-that-will-catch-you-out), item 11.
-* **Storage:** 1,008–1,011 MB in PostgreSQL as 70,470 tile rows.
+* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **12.4–12.8 s** (2 runs via `scripts/timed-ingest.sh memgc 2` on 3 Dec with `wal_compression=lz4`, `checkpoint_timeout=15min`, peak RSS 1.24–1.66 GB at concurrency 10; was 13.7–16.3 s before P2/P9/P10).
+* **Storage:** 1,007–1,011 MB in PostgreSQL as 70,470 tile rows.
 * **Accuracy:** `verify` on 60 random files finds every value bit-for-bit identical to the source.
-* **Tests:** all 31 pass (30 unit tests + 1 database `PartitionTests` that is skipped without a connection string), and the build has no warnings.
+* **Tests:** all 43 pass (41 unit tests + 2 database tests in `DatabaseTests.cs`, skipped without a connection string), and the build has no warnings.
 
 On 3 December the tile format changed from 16-bit codes (lossy, 676 MB) to **exact float32 values in a `bytea` column** (1,008 MB), with two SQL functions for reading values.
 
-**From the round-2 review, P15 (WAL compression), B1, B2, B5, B6, B8 and C5 are done** (see below). The other ★ items need a decision; see [What to do next](#what-to-do-next).
+**From the round-2 review, P2, P9, P10, P15, B1, B2, B5, B6, B8 and C5 are done** (see below). The other ★ items need a decision; see [What to do next](#what-to-do-next).
 
 The folder is now a git repository (`main` has the initial snapshot; `.gitignore` keeps out `data/`, `bin/`, `obj/`, `TestResults/`, `BenchmarkDotNet.Artifacts/` and `.DS_Store`).
 
@@ -134,15 +134,14 @@ dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*WalC
 
 [review-round-2.md](review-round-2.md) lists the ★ items and an order of work. After the float32 change:
 
-* **Done (3 Dec):** P15 (WAL compression), B1, B2, B5 (duplicate files), B6 (`verify` filters), B8 (300 s default command timeout + failure DB timing), C5 (unpaired wind leads and remaining failed files block `complete`), plus no-op re-run fix.
+* **Done (3 Dec):** P2 (pooled `TileBatch` + direct COPY), P9 (`ReadAndEncodeBlockAsync` scope + `Wind.ToComponentsInPlace`), P10 (per-level 4 MB chunk cache + pooled `FieldSlab`), P15 (WAL compression), B1, B2, B5 (duplicate files), B6 (`verify` filters), B8 (300 s default command timeout + failure DB timing), C5 (unpaired wind leads and remaining failed files block `complete`), plus no-op re-run fix.
 * **Still open:**
   * Bugs: B7 (the replica area)
   * Data: S11 + D10 (squash the six migrations, folding in `TileFloat32` and `TilePartitionLock`), D7 (freeze straight after the load — P15 showed it should run before a checkpoint)
   * Clean-up: S12–S16
-  * Memory and performance: P9, P10, P11, P8
+  * Writer pipeline & DB tuning: P11, P8
 * **Obsolete:** B3 and B4 (no codec any more), and P6.
 * **Partly done:** D4. The SQL decode functions now exist; `block = ANY` in readers does not.
-* **Changed:** P2 (pooled buffers) matters more now. Each pressure tile is a 227 KB array, about 2.1 GB of large-object-heap allocations per run.
 
 ### 2. Get answers to the junior-code questions
 
@@ -160,8 +159,9 @@ The replica numbers in that document were measured on the area rounded out to wh
 
 These were not re-run after the switch to float32:
 * the junior's world 10 m wind case (7.4 s, 447 MB with 16-bit tiles)
-* the `DecodeBenchmarks` `TileBuilder` benchmark
 * the EF Core vs COPY tile benchmarks (`InsertTilesBenchmarks`)
+
+(`DecodeBenchmarks` and `WindEncodeBenchmarks` were re-run on 3 December after P2/P9/P10; see [spike-report.md](spike-report.md#reading-and-encoding).)
 
 The whole-world size estimate is now about 70 GB per day; it is scaled from MissionLand, not measured.
 

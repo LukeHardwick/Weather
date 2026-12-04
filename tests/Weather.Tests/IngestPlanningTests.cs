@@ -244,3 +244,96 @@ public class PartlyLoadedBlockTests
             missing);
     }
 }
+
+public class BlockEncodingTests
+{
+    private static MetOfficeFileName File(string param, int leadHours)
+    {
+        var valid = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc).AddHours(leadHours);
+        return MetOfficeFileName.TryParse($"{MetOfficeFileName.FormatTime(valid)}-PT{leadHours:D4}H00M-{param}.nc")!;
+    }
+
+    [Fact]
+    public void EncodeSlabs_WindMultiLeadMultiLevel_ConvertsInPlaceAndProducesExactUvTiles()
+    {
+        var scheme = new TileScheme(2, 2, 6);
+        var range = new CellRange(0, 1, 0, 1); // 1 tile: 4 cells
+        float[] s0L0 = [10f, 10f, 5f, 0f], s0L1 = [20f, 15f, 8f, 3f];
+        float[] d0L0 = [0f, 90f, 225f, 180f], d0L1 = [45f, 135f, 270f, 355f];
+        float[] s1L0 = [12f, 4f, 9f, 2f], s1L1 = [18f, 6f, 11f, 1f];
+        float[] d1L0 = [10f, 100f, 200f, 300f], d1L1 = [30f, 120f, 210f, 330f];
+
+        using var speed0 = TestSlabs.Make(range, s0L0, s0L1);
+        using var dir0 = TestSlabs.Make(range, d0L0, d0L1);
+        using var speed1 = TestSlabs.Make(range, s1L0, s1L1);
+        using var dir1 = TestSlabs.Make(range, d1L0, d1L1);
+
+        var (items, _) = Ingester.BuildWorkItems(
+            [
+                File("wind_speed_on_pressure_levels", 0), File("wind_direction_on_pressure_levels", 0),
+                File("wind_speed_on_pressure_levels", 1), File("wind_direction_on_pressure_levels", 1),
+            ],
+            scheme);
+        var item = Assert.Single(items);
+        var paramIds = new Dictionary<string, short>
+        {
+            ["eastward_wind_on_pressure_levels"] = 10,
+            ["northward_wind_on_pressure_levels"] = 11,
+        };
+
+        var batches = Ingester.EncodeSlabs(item, [[speed0, dir0], [speed1, dir1]], paramIds, range, scheme);
+        try
+        {
+            Assert.Equal(2, batches.Count);
+            Assert.Equal((short)10, batches[0].ParameterId);
+            Assert.Equal((short)11, batches[1].ParameterId);
+
+            var uTile = TileData.Values(batches[0].Batch.Tiles.Single().Data.Span).ToArray();
+            var vTile = TileData.Values(batches[1].Batch.Tiles.Single().Data.Span).ToArray();
+
+            // Check lead 1, level 1 (the final 4 floats of the tile).
+            var expectedU = new float[4];
+            var expectedV = new float[4];
+            Wind.ToComponents(s1L1, d1L1, expectedU, expectedV);
+            var start = scheme.ValueIndex(1, 2, 1, 0, 0);
+            Assert.Equal(expectedU, uTile[start..(start + 4)]);
+            Assert.Equal(expectedV, vTile[start..(start + 4)]);
+        }
+        finally
+        {
+            foreach (var (_, batch) in batches)
+            {
+                batch.Dispose();
+            }
+        }
+    }
+
+    [Fact]
+    public void EncodeSlabs_NonWindAndLevelMismatch_BehaveAsExpected()
+    {
+        var scheme = new TileScheme(2, 2, 6);
+        var range = new CellRange(0, 1, 0, 1);
+        float[] temps = [270f, 275f, 280f, 285f];
+        using var slab = TestSlabs.Make(range, temps);
+
+        var (items, _) = Ingester.BuildWorkItems([File("temperature_at_screen_level", 0)], scheme);
+        var paramIds = new Dictionary<string, short> { ["temperature_at_screen_level"] = 5 };
+        var batches = Ingester.EncodeSlabs(Assert.Single(items), [[slab]], paramIds, range, scheme);
+        try
+        {
+            var (paramId, batch) = Assert.Single(batches);
+            Assert.Equal((short)5, paramId);
+            Assert.Equal(temps, TileData.Values(batch.Tiles.Single().Data.Span).ToArray());
+        }
+        finally
+        {
+            foreach (var (_, batch) in batches)
+            {
+                batch.Dispose();
+            }
+        }
+
+        using var twoLevel = TestSlabs.Make(range, temps, temps);
+        Assert.Throws<InvalidDataException>(() => Ingester.ConvertWindInPlace(slab, twoLevel));
+    }
+}

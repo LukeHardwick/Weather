@@ -80,7 +80,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             }
 
             var range = layout.Range;
-            var original = NetCdfFieldReader.ReadSlab(f.Path, range);
+            using var original = NetCdfFieldReader.ReadSlab(f.Path, range);
             long compared = 0, mismatches = 0;
             double maxErr = 0;
             foreach (var t in tiles)
@@ -89,6 +89,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 var values = TileData.Values(t.Data);
                 for (var k = 0; k < t.LevelCount; k++)
                 {
+                    var expectedLevel = original.LevelSpan(k);
                     for (var y = 0; y < scheme.TileNy; y++)
                     {
                         for (var x = 0; x < scheme.TileNx; x++)
@@ -96,7 +97,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                             var stored = values[scheme.ValueIndex(l, t.LevelCount, k, y, x)];
                             var row = t.TileY * scheme.TileNy + y - range.I0;
                             var col = t.TileX * scheme.TileNx + x - range.J0;
-                            var expected = original.Values[k][row * range.Cols + col];
+                            var expected = expectedLevel[row * range.Cols + col];
                             compared++;
 
                             // Values are stored exactly: NaN must stay NaN and everything else must be equal.
