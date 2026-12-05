@@ -2,7 +2,7 @@
 
 Loads Met Office **Global Deterministic 10km** NetCDF files (downloaded by hand) into PostgreSQL 17,
 cropped to a coverage area (default: NATO MissionLand, 17–43°N, 64–32°W), and benchmarks the storage
-and insert options. No API in this spike.
+and insert options. No product API in this spike; `tools/` holds a read harness used only to measure storage options.
 
 Results and recommendations: [docs/spike-report.md](docs/spike-report.md).
 
@@ -14,6 +14,8 @@ Results and recommendations: [docs/spike-report.md](docs/spike-report.md).
 | `src/Weather.Data` | EF Core context, entities, migrations, binary COPY writer. |
 | `src/Weather.Ingest` | Command-line ingester and verifier. |
 | `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, decode/encode costs, `bytea` vs `real[]` tiles, WAL compression, block memory profiling. |
+| `tools/Weather.ReadHarness` | Measuring tool, not the product API: ASP.NET Core minimal API serving point/profile/area reads from pluggable storage backends (`IReadBackend`). See [docs/research-rethink.md](docs/research-rethink.md#7-read-harness-tools). |
+| `tools/Weather.ReadHarness.Load` | Closed-loop HTTP load generator for the harness (req/s, p50/p95/p99 per backend × pattern × concurrency). |
 | `tests/Weather.Tests` | Unit tests, plus four database tests (`PartitionTests`) that are skipped without a connection string. |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
 | `scripts/timed-ingest.sh` | Times full-day ingests from empty tables, with `CHECKPOINT` before each run. **Deletes all loaded runs.** |

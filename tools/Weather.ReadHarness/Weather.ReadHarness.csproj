@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Measuring tool, not the product API: serves the same read patterns from each storage option (IReadBackend)
+    so they can be load-tested side by side. No auth, no caching, nothing else.
+  -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Weather.Core\Weather.Core.csproj" />
+    <ProjectReference Include="..\..\src\Weather.Data\Weather.Data.csproj" />
+    <ProjectReference Include="..\..\src\Weather.Ingest\Weather.Ingest.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Weather.Tests" />
+  </ItemGroup>
+
+</Project>

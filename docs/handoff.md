@@ -2,6 +2,8 @@
 
 **Date:** 4 December 2026. **Read this first**, then [spike-report.md](spike-report.md) for the full results.
 
+> **5 December 2026:** the baseline is tagged `v0.1.0`. A research round on redesign options, new requirements (whole globe, 3D real-time reads for up to 50 aircraft, simplicity as a hard gate) and a read harness under `tools/` are written up in [research-rethink.md](research-rethink.md). Read that next.
+
 ## Where things stand
 
 The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area.
@@ -25,6 +27,7 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
 | [tile-storage-explained.md](tile-storage-explained.md) | How a tile stores values, how to read them in C# and SQL, and why float32 in `bytea` |
 | [review-round-2.md](review-round-2.md) | Round-2 findings (B/P/D/S items) with a suggested order of work. Most ★ items are done; P8, P11 and S14–S16 remain open. |
 | [junior-import-findings.md](junior-import-findings.md) | Consolidated findings from the first-import benchmarks, replay, and [`JuniorSchema.sql`](../JuniorSchema.sql) |
+| [research-rethink.md](research-rethink.md) | 5 Dec research: DB vs junior schema, new requirements, all redesign ideas with status, HDF5/PureHDF evaluation, read harness and first load numbers, open questions |
 | [junior-code-questions.md](junior-code-questions.md) | Original questions for the earlier import; schema questions now answered by [`JuniorSchema.sql`](../JuniorSchema.sql) |
 | `README.md` | How to configure, run, test and benchmark |
 
@@ -72,7 +75,7 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
   * **Stopped at 10:35 on 3 December** (PostgreSQL first, then `colima stop`) to free memory. Start it again with `colima start`, then `docker-compose up -d` in the repository folder. The data is kept in the `testing_pgdata` volume.
   * Effective settings (since 3 Dec, 10:16): `shared_buffers=1GB`, `max_wal_size=4GB`, `default_toast_compression=lz4`, `wal_compression=lz4`, `checkpoint_timeout=15min`. The `weather` database also has the `pg_walinspect` extension.
 * **Loaded data:** the 2026-12-02 00Z MissionLand run as float32 `bytea`, status `complete`, partition `tile_20261202` (1,011 MB; it was dropped and recreated while testing B2). Last loaded at 10:29 on 3 December by `scripts/timed-ingest.sh` and checked with `verify` on 60 files. No World run is loaded.
-* **Migrations:** squashed on 4 December into a single `20261204123955_Initial` migration (S11 + D10 + S12 + junior bench tables removed). Recreate the local `weather` database (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;` or recreate the volume) before running `dotnet ef database update`.
+* **Migrations:** squashed on 4 December into a single `20261204123955_Initial` migration (S11 + D10 + S12 + junior bench tables removed). Recreate the local `weather` database (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;` or recreate the volume) before running `dotnet ef database update`. (Done on this machine: as of 5 December the only applied migration is `20261204123955_Initial` and the day is reloaded.)
 * **Source files:** `data/raw/20261202T0000Z` (1,259 files, 32.6 GB) and `data/samples`.
 * **Stack:** .NET 10.0.5 (Arm64), EF Core 10, Npgsql 10, PureHDF 2.2, BenchmarkDotNet 0.15.8, xunit v3 on Microsoft.Testing.Platform.
 
