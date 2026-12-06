@@ -24,6 +24,7 @@ public sealed partial class Ingester(
     IOptions<IngestOptions> options,
     ILogger<Ingester> logger)
 {
+    private const int MaxDbWriters = 4;
     private readonly IngestOptions _options = options.Value;
 
     public async Task<List<IngestSummary>> RunAsync(string inputDir, CancellationToken ct = default)
@@ -169,9 +170,9 @@ public sealed partial class Ingester(
         var parameterIds = await RegisterParametersAsync(db, dataset.Id, work, ct);
 
         // Up to `concurrency` blocks at once; file reads across all blocks are capped at `concurrency` too,
-        // and database writes are capped at `EffectiveDbWriters` (review item P8) to avoid PostgreSQL writer contention.
+        // and database writes are capped at `MaxDbWriters` (review item P8) to avoid PostgreSQL writer contention.
         using var reads = new SemaphoreSlim(concurrency);
-        using var dbWriters = new SemaphoreSlim(_options.EffectiveDbWriters);
+        using var dbWriters = new SemaphoreSlim(Math.Min(MaxDbWriters, concurrency));
         var metrics = new ConcurrentBag<BlockMetric>();
         var completed = 0;
         var failures = 0;

@@ -15,10 +15,6 @@ public sealed class IngestOptions
     [Range(0, 256)]
     public int Concurrency { get; set; }
 
-    /// <summary>Concurrent PostgreSQL writers; 0 defaults to min(4, <see cref="EffectiveConcurrency"/>).</summary>
-    [Range(0, 64)]
-    public int DbWriters { get; set; }
-
     /// <summary>Skip files with a longer lead time; null loads every file found.</summary>
     [Range(0, 168)]
     public int? MaxLeadHours { get; set; }
@@ -33,5 +29,4 @@ public sealed class IngestOptions
     public bool FreezeAfterLoad { get; set; } = true;
 
     public int EffectiveConcurrency => Concurrency > 0 ? Concurrency : Environment.ProcessorCount;
-    public int EffectiveDbWriters => DbWriters > 0 ? DbWriters : Math.Min(4, EffectiveConcurrency);
 }
