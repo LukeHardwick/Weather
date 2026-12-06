@@ -11,7 +11,7 @@ public sealed record ParameterInfo(short Id, string Code, string Units, string L
     public int LevelCount => Math.Max(1, Levels.Length);
 }
 
-public sealed record RunInfo(int Id, DateTime ReferenceTime, int MaxLeadHours);
+public sealed record RunInfo(int Id, DateTime ReferenceTime, int MaxLeadHours, short[] LeadMinutes);
 
 /// <summary>
 /// Metadata every backend shares, read once from PostgreSQL at start-up: the coverage's place on the grid,
@@ -30,10 +30,22 @@ public sealed class Catalogue(CoverageLayout layout, IReadOnlyDictionary<string,
             .Where(p => p.DatasetId == layout.Dataset.Id)
             .Select(p => new ParameterInfo(p.Id, p.Code, p.Units, p.LevelType, p.Levels))
             .ToDictionaryAsync(p => p.Code, StringComparer.Ordinal, ct);
-        var runs = await db.ModelRuns.AsNoTracking()
+        var rawRuns = await db.ModelRuns.AsNoTracking()
             .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id && r.Status == "complete")
-            .Select(r => new RunInfo(r.Id, r.ReferenceTime, r.MaxLeadHours))
-            .ToDictionaryAsync(r => r.Id, ct);
+            .Select(r => new { r.Id, r.ReferenceTime, r.MaxLeadHours })
+            .ToListAsync(ct);
+        var runs = new Dictionary<int, RunInfo>(rawRuns.Count);
+        foreach (var r in rawRuns)
+        {
+            var leads = await db.Tiles.AsNoTracking()
+                .Where(t => t.ReferenceTime == r.ReferenceTime && t.RunId == r.Id)
+                .Select(t => t.LeadMinutes)
+                .Distinct()
+                .OrderBy(m => m)
+                .ToArrayAsync(ct);
+            runs[r.Id] = new RunInfo(r.Id, r.ReferenceTime, r.MaxLeadHours, leads);
+        }
+
         return new Catalogue(layout, parameters, runs);
     }
 

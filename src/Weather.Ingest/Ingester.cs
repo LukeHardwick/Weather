@@ -139,6 +139,7 @@ public sealed partial class Ingester(
         }
 
         // Register (or reuse) the run and make sure its partition exists.
+        var isNewRun = run is null;
         var maxLead = files.Max(f => f.LeadHours);
         if (run is null)
         {
@@ -168,7 +169,7 @@ public sealed partial class Ingester(
             var dbTime = new Stopwatch();
             try
             {
-                var m = await ProcessFileAsync(file, run, parameterIds, range, scheme, sizes[file.Path], dbWriters, dbTime, token);
+                var m = await ProcessFileAsync(file, run, isNewRun, parameterIds, range, scheme, sizes[file.Path], dbWriters, dbTime, token);
                 metrics.Add(m);
                 var fileDone = Interlocked.Increment(ref completed);
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
@@ -285,7 +286,7 @@ public sealed partial class Ingester(
         public void Dispose() => Batch.Dispose();
     }
 
-    private async Task<FileMetric> ProcessFileAsync(MetOfficeFileName file, ModelRun run, Dictionary<string, short> parameterIds,
+    private async Task<FileMetric> ProcessFileAsync(MetOfficeFileName file, ModelRun run, bool isNewRun, Dictionary<string, short> parameterIds,
         CellRange range, TileScheme scheme, long sizeBytes, SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
     {
         // Keep reading and encoding in their own method so the raw float slab cannot stay rooted on this async
@@ -304,15 +305,11 @@ public sealed partial class Ingester(
             {
                 await using var tx = await conn.BeginTransactionAsync(ct);
 
-                // Safe to skip the WAL flush at commit: a file lost in a crash is not marked "ok", so the next run redoes it.
-                await using (var noSync = new NpgsqlCommand("SET LOCAL synchronous_commit = off", conn, tx))
+                // A brand-new run has no existing tiles yet, so skip the per-file DELETE on fresh loads.
+                if (!isNewRun)
                 {
-                    await noSync.ExecuteNonQueryAsync(ct);
-                }
-
-                await using (var del = new NpgsqlCommand(
-                    "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4", conn, tx))
-                {
+                    await using var del = new NpgsqlCommand(
+                        "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4", conn, tx);
                     del.Parameters.AddWithValue(run.ReferenceTime);
                     del.Parameters.AddWithValue(run.Id);
                     del.Parameters.AddWithValue(encoded.ParameterId);
@@ -321,7 +318,26 @@ public sealed partial class Ingester(
                 }
 
                 await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, encoded.ParameterId, leadMinutes, encoded.Batch, ct);
-                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, "ok", null, ct);
+
+                // Batch synchronous_commit=off with the ingested_file upsert to save a round-trip.
+                // Safe to skip WAL flush at commit: a file lost in a crash is not marked "ok", so the next run redoes it.
+                await using (var batch = new NpgsqlBatch(conn, tx))
+                {
+                    batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL synchronous_commit = off"));
+                    var upsert = new NpgsqlBatchCommand("""
+                        INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
+                        VALUES ($1, $2, $3, $4, $5, now())
+                        ON CONFLICT (run_id, file_name) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
+                            status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
+                        """);
+                    upsert.Parameters.AddWithValue(run.Id);
+                    upsert.Parameters.AddWithValue(Path.GetFileName(file.Path));
+                    upsert.Parameters.AddWithValue(sizeBytes);
+                    upsert.Parameters.AddWithValue("ok");
+                    upsert.Parameters.AddWithValue(DBNull.Value);
+                    batch.BatchCommands.Add(upsert);
+                    await batch.ExecuteNonQueryAsync(ct);
+                }
 
                 await tx.CommitAsync(ct);
             }

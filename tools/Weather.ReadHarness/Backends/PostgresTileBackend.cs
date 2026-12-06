@@ -1,3 +1,4 @@
+using System.Buffers;
 using Npgsql;
 using NpgsqlTypes;
 using Weather.Core;
@@ -20,21 +21,26 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
         var (ty, tx, y, x) = Locate(query.Cell);
         var byteOffset = Scheme.ValueIndex(query.LevelIndex, y, x) * sizeof(float) + 1; // 1-based for SQL substring
         await using var cmd = dataSource.CreateCommand(
-            "SELECT lead_minutes, substring(data FROM $6 FOR 4) FROM tile" +
-            " WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND tile_y = $4 AND tile_x = $5" +
+            "SELECT lead_minutes, substring(data FROM $7 FOR 4) FROM tile" +
+            " WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3" +
+            " AND lead_minutes = ANY($4) AND tile_y = $5 AND tile_x = $6" +
             " ORDER BY lead_minutes");
         AddKey(cmd, query.Run, query.Parameter);
+        cmd.Parameters.Add(new NpgsqlParameter<short[]> { TypedValue = query.Run.LeadMinutes });
         cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = ty });
         cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = tx });
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = byteOffset });
 
-        var leads = new List<int>();
-        var values = new List<float>();
+        var capacity = query.Run.LeadMinutes.Length;
+        var leads = new List<int>(capacity);
+        var values = new List<float>(capacity);
+        var cellBytes = new byte[sizeof(float)];
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
             leads.Add(reader.GetInt16(0));
-            values.Add(TileData.Values(reader.GetFieldValue<byte[]>(1))[0]);
+            reader.GetBytes(1, 0, cellBytes, 0, sizeof(float));
+            values.Add(TileData.Values(cellBytes)[0]);
         }
 
         return new Series([.. leads], [.. values]);
@@ -58,14 +64,24 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
         }
 
         var levelCount = reader.GetInt16(0);
-        var data = TileData.Values(reader.GetFieldValue<byte[]>(1));
-        var result = new float[levelCount];
-        for (var k = 0; k < levelCount; k++)
+        var byteLength = levelCount * Scheme.TileWidth * Scheme.TileHeight * sizeof(float);
+        var buffer = ArrayPool<byte>.Shared.Rent(byteLength);
+        try
         {
-            result[k] = data[Scheme.ValueIndex(k, y, x)];
-        }
+            var read = (int)reader.GetBytes(1, 0, buffer, 0, byteLength);
+            var data = TileData.Values(buffer.AsSpan(0, read));
+            var result = new float[levelCount];
+            for (var k = 0; k < levelCount; k++)
+            {
+                result[k] = data[Scheme.ValueIndex(k, y, x)];
+            }
 
-        return new Profile(result);
+            return new Profile(result);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     public async Task<Field?> ReadAreaAsync(AreaQuery query, CancellationToken ct)
@@ -88,21 +104,30 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
 
         var result = new float[r.Rows * r.Cols];
         var found = false;
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
+        var buffer = ArrayPool<byte>.Shared.Rent(levelBytes);
+        try
         {
-            found = true;
-            var i0 = reader.GetInt16(0) * Scheme.TileHeight;
-            var j0 = reader.GetInt16(1) * Scheme.TileWidth;
-            var data = TileData.Values(reader.GetFieldValue<byte[]>(2));
-            for (var y = Math.Max(0, r.I0 - i0); y < Scheme.TileHeight && i0 + y <= r.I1; y++)
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
             {
-                var src = y * Scheme.TileWidth;
-                for (var x = Math.Max(0, r.J0 - j0); x < Scheme.TileWidth && j0 + x <= r.J1; x++)
+                found = true;
+                var i0 = reader.GetInt16(0) * Scheme.TileHeight;
+                var j0 = reader.GetInt16(1) * Scheme.TileWidth;
+                var read = (int)reader.GetBytes(2, 0, buffer, 0, levelBytes);
+                var data = TileData.Values(buffer.AsSpan(0, read));
+                var xStart = Math.Max(0, r.J0 - j0);
+                var xCount = Math.Min(Scheme.TileWidth, r.J1 - j0 + 1) - xStart;
+                var dstCol = j0 + xStart - r.J0;
+                for (var y = Math.Max(0, r.I0 - i0); y < Scheme.TileHeight && i0 + y <= r.I1; y++)
                 {
-                    result[(i0 + y - r.I0) * r.Cols + (j0 + x - r.J0)] = data[src + x];
+                    data.Slice(y * Scheme.TileWidth + xStart, xCount)
+                        .CopyTo(result.AsSpan((i0 + y - r.I0) * r.Cols + dstCol, xCount));
                 }
             }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         return found ? new Field(r, result) : null;
