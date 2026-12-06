@@ -6,6 +6,10 @@
   -->
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\Weather.Core\Weather.Core.csproj" />
     <ProjectReference Include="..\..\src\Weather.Data\Weather.Data.csproj" />
     <ProjectReference Include="..\..\src\Weather.Ingest\Weather.Ingest.csproj" />

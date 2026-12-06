@@ -1,5 +1,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.Caching.Memory;
 using Weather.Data;
 using Weather.ReadHarness;
 using Weather.ReadHarness.Backends;
@@ -22,8 +24,21 @@ builder.Services.AddSingleton(sp =>
     return Catalogue.LoadAsync(db, coverage, CancellationToken.None).GetAwaiter().GetResult();
 });
 
+// L1 in-process tile cache for the tiles-cached backend (HybridCache provides built-in single-flight coalescing).
+builder.Services.Configure<MemoryCacheOptions>(o =>
+    o.SizeLimit = builder.Configuration.GetValue<long?>("Harness:CacheSizeBytes") ?? 256L * 1024 * 1024);
+builder.Services.AddHybridCache(o =>
+{
+    o.MaximumPayloadBytes = 2 * 1024 * 1024;
+    o.DefaultEntryOptions = new HybridCacheEntryOptions
+    {
+        LocalCacheExpiration = TimeSpan.FromHours(1),
+    };
+});
+
 // One registration per storage option. Add new backends here.
 builder.Services.AddSingleton<IReadBackend, PostgresTileBackend>();
+builder.Services.AddSingleton<IReadBackend, CachedPostgresTileBackend>();
 builder.Services.AddSingleton<BackendRegistry>();
 
 var app = builder.Build();
