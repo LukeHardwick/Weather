@@ -1,23 +1,16 @@
 # Handoff: Met Office NetCDF → PostgreSQL ingest spike
 
-**Date:** 4 December 2026. **Read this first**, then [spike-report.md](spike-report.md) for the full results.
-
-> **5 December 2026:** the baseline is tagged `v0.1.0`. A research round on redesign options, new requirements (whole globe, 3D real-time reads for up to 50 aircraft, simplicity as a hard gate) and a read harness under `tools/` are written up in [research-rethink.md](research-rethink.md). Read that next.
+**Date:** 6 December 2026 (updated from 4 December). **Read this first**, then [research-rethink.md](research-rethink.md) and [tile-storage-explained.md](tile-storage-explained.md) for the current design and benchmarks.
 
 ## Where things stand
 
-The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area.
+The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area (default), using **32×32 × 1-lead exact float32 `bytea` tiles** with raw source wind fields, memory-mapped NetCDF reads, and a 4-writer PostgreSQL cap.
 
-* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **12.4–12.8 s** (2 runs via `scripts/timed-ingest.sh memgc 2` on 3 Dec with `wal_compression=lz4`, `checkpoint_timeout=15min`, peak RSS 1.24–1.66 GB at concurrency 10; was 13.7–16.3 s before P2/P9/P10).
-* **Storage:** 1,007–1,011 MB in PostgreSQL as 70,470 tile rows.
-* **Accuracy:** `verify` on 60 random files finds every value bit-for-bit identical to the source.
-* **Tests:** all 47 tests (43 unit tests + 4 database tests in `DatabaseTests.cs`, skipped without a connection string) pass, and the build has no warnings.
-
-On 3 December the tile format changed from 16-bit codes (lossy, 676 MB) to **exact float32 values in a `bytea` column** (1,008 MB), with two SQL functions for reading values.
-
-**From the round-2 review, P2, P9, P10, P15, B1, B2, B5, B6, B8, C5, S11, D10, S12 and D7 are done** (B3, B4, P6, S13 and B7 are obsolete/retired). Remaining ★ items: **P8, P11, S14–S16**; see [What to do next](#what-to-do-next).
-
-The folder is now a git repository (`main` has the initial snapshot; `.gitignore` keeps out `data/`, `bin/`, `obj/`, `TestResults/`, `BenchmarkDotNet.Artifacts/` and `.DS_Store`).
+* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **10.8–11.4 s** (`scripts/timed-ingest.sh final-32x32-1h 2` on 6 Dec, AC power; client CPU **24.9 s** (`18.9u / 6.0s`), DB sum **35–37 s**, peak RSS **0.53–0.72 GB** — down from 12.3–13.6 s wall, 41 s CPU, 75–91 s DB sum, and 1.2–1.3 GB RSS before the 6 Dec improvements).
+* **Storage:** **844 MB** total (`787 MB` tile data) as 100,720 tile rows covering `320×256` aligned cells (~5% smaller per cell than the earlier `16×16 × 6h` layout, and 100% TOAST LZ4 compressed).
+* **Reads (`Weather.ReadHarness`, binary, 850 hPa temp, 8 clients):** `position` **5,876 req/s** (p50 1.30 ms), `profile` **2,598 req/s** (p50 2.98 ms), whole MissionLand `area` **971 req/s** (p50 8.16 ms, 318 MB/s) using SQL `substring()` slicing.
+* **Schema & EF Core:** entities split into `src/Weather.Data/Entities/`, `IEntityTypeConfiguration<T>` per model in `src/Weather.Data/Configurations/`, descriptive column names, FKs on all metadata tables, pooled `DbContextFactory`, two clean migrations (`Initial` pure EF-generated + `AddTilePartitioning` SQL-only), and benchmark tables isolated into `BenchDbContext` + `benchmarks/Weather.Benchmarks/Migrations/` (`__EFBenchMigrationsHistory`).
+* **Accuracy & Tests:** `verify` on 60 random files matches bit-for-bit (including raw wind); all **23 tests** (19 unit + 4 PostgreSQL `PartitionTests`) pass with 0 build warnings.
 
 ## Documents
 
@@ -74,8 +67,8 @@ The folder is now a git repository (`main` has the initial snapshot; `.gitignore
 * **PostgreSQL:** 17.12 in the `weather-postgres` container on `localhost:5432`, database and user `weather`. Docker runs in **Colima** (6 CPUs, 8 GB) on this Mac.
   * **Stopped at 10:35 on 3 December** (PostgreSQL first, then `colima stop`) to free memory. Start it again with `colima start`, then `docker-compose up -d` in the repository folder. The data is kept in the `testing_pgdata` volume.
   * Effective settings (since 3 Dec, 10:16): `shared_buffers=1GB`, `max_wal_size=4GB`, `default_toast_compression=lz4`, `wal_compression=lz4`, `checkpoint_timeout=15min`. The `weather` database also has the `pg_walinspect` extension.
-* **Loaded data:** the 2026-12-02 00Z MissionLand run as float32 `bytea`, status `complete`, partition `tile_20261202` (1,011 MB; it was dropped and recreated while testing B2). Last loaded at 10:29 on 3 December by `scripts/timed-ingest.sh` and checked with `verify` on 60 files. No World run is loaded.
-* **Migrations:** squashed on 4 December into a single `20261204123955_Initial` migration (S11 + D10 + S12 + junior bench tables removed). Recreate the local `weather` database (`DROP SCHEMA public CASCADE; CREATE SCHEMA public;` or recreate the volume) before running `dotnet ef database update`. (Done on this machine: as of 5 December the only applied migration is `20261204123955_Initial` and the day is reloaded.)
+* **Loaded data:** the 2026-12-02 00Z MissionLand run as `32×32 × 1-lead` float32 `bytea` tiles, status `complete`, partition `tile_20261202` (**844 MB**, `100,720` tiles, verified bit-for-bit on 60 files). No World run is loaded.
+* **Migrations:** two clean migrations in `src/Weather.Data/Migrations/` (`20261206103336_Initial` pure EF-generated + `20261206103356_AddTilePartitioning` SQL-only), plus an isolated `BenchDbContext` migration in `benchmarks/Weather.Benchmarks/Migrations/` using `__EFBenchMigrationsHistory`.
 * **Source files:** `data/raw/20261202T0000Z` (1,259 files, 32.6 GB) and `data/samples`.
 * **Stack:** .NET 10.0.5 (Arm64), EF Core 10, Npgsql 10, PureHDF 2.2, BenchmarkDotNet 0.15.8, xunit v3 on Microsoft.Testing.Platform.
 

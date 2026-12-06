@@ -94,5 +94,4 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 ## Known limitations
 
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.
-* `bench_*` tables exist only for the benchmarks.
 * Don't run two ingests of the same run and coverage at once: both try to create the `model_run` row (review item C7).

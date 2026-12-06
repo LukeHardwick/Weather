@@ -1,25 +1,25 @@
 # How the weather data is stored: tiles, TileBuilder and reading values back
 
-**Date:** 3 December 2026. **Audience:** developers working on the ingester or on code that reads the data.
+**Date:** 3 December 2026 (updated 6 December 2026 for 32×32 × 1-lead tiles and raw wind). **Audience:** developers working on the ingester or on code that reads the data.
 
-This explains why the weather values are stored as tiles, what a tile row looks like, how `TileBuilder` produces it, how to read values back in C# and in SQL, and what the alternatives cost. All numbers come from the local PostgreSQL 17 database holding the 2026-12-02 00Z MissionLand day. See [spike-report.md](spike-report.md) for the wider context and [handoff.md](handoff.md) for where the work stands.
+This explains why the weather values are stored as tiles, what a tile row looks like, how `TileBuilder` produces it, how to read values back in C# and in SQL, and what the alternatives cost. All numbers come from the local PostgreSQL 17 database holding the 2026-12-02 00Z MissionLand day. See [spike-report.md](spike-report.md) for the original baseline, [research-rethink.md](research-rethink.md) for the redesign benchmarks, and [handoff.md](handoff.md) for where the work stands.
 
-**Change on 3 December 2026:** tiles used to hold 16-bit codes with a per-tile scale and offset (lossy, at most half a step of error). They now hold the **float32 values exactly as read**, as little-endian bytes in a `bytea` column. The [comparison](#why-float32-and-why-bytea) below explains why.
+**Changes on 6 December 2026:**
+* **Raw wind:** wind speed and direction are stored directly as delivered instead of derived u/v (−25% disk).
+* **32×32 × 1 lead:** tiles changed from 16×16 × 6-hour blocks to **32×32 × 1 lead time per row** (`lead_minutes smallint` in the PK instead of `block` + `lead_minutes integer[]`). Every single-level tile is 4 KB (> PostgreSQL's 2 KB TOAST threshold), ingest is 1 file = 1 independent unit of work with ~40–50% lower peak RSS, and SQL `substring()` slicing speeds up point time series by 3–12× and 2D areas by 53–104×.
 
 ## The short version
 
-* A **tile** is one database row that holds every value for a 16×16 square of grid cells, for one parameter, all its levels, and up to 6 hourly lead times.
-* Nothing is averaged or merged. Each cell keeps its own value; the tile only **groups** 256 neighbouring cells into one row.
+* A **tile** is one database row that holds every value for a **32×32** square of grid cells, for one parameter, all its levels, and **one forecast lead time**.
+* Nothing is averaged or merged. Each cell keeps its own value; the tile only **groups** 1,024 neighbouring cells into one row.
 * Each value is stored as the original 4-byte float32, so reading it back gives exactly what was in the NetCDF file: same bits, and NaN, ±Infinity and −0 kept.
-* The full MissionLand day fits in **1,008 MB** as 70,470 tile rows. One row per value would take about **42–46 GB** in about 499 million rows.
+* The full MissionLand day fits in **844 MB** (`787 MB` of tile data) as 100,720 tile rows (covering `320×256` aligned cells). One row per value would take about **42–46 GB** in ~499 million rows.
 
 ## Grouping, not averaging
 
-A common first reading of "16×16 tile" is that 256 cells get squashed into one number. That is not what happens.
+A common first reading of "32×32 tile" is that 1,024 cells get squashed into one number. That is not what happens.
 
-Think of a tile as a box with numbered slots. A 37-level pressure tile has 16 × 16 cells × 37 levels × 6 lead times = **56,832 slots**, and each slot holds one cell's value at one level and one lead time. To read cell (y=3, x=11) at level 5 and T+2, you go straight to its slot.
-
-The stored tiles hold **546,670,080 values**. That is every cell of the 288×240 area, times every level and lead time, across all 53 parameters.
+Think of a tile as a box with numbered slots. A 37-level pressure tile has 32 × 32 cells × 37 levels = **37,888 slots** (148 KiB raw), and each slot holds one cell's value at one level for that lead time. To read cell `(y=3, x=11)` at level 5, you go straight to its slot.
 
 The resolution is unchanged: every 10 km cell, every level and every hourly lead time is kept.
 
@@ -28,90 +28,97 @@ The only processing is lz4 compression, which PostgreSQL applies on write and un
 ## The table
 
 ```text
-tile (partitioned by day of reference_time)
+tile (partitioned by day of reference_time, created in the AddTilePartitioning migration)
  reference_time  timestamptz   ┐
  run_id          integer       │ which model run
  parameter_id    smallint      │ which parameter
- block           smallint      │ which 6-hour window of lead time (0 = T+0..T+5h, 1 = T+6..T+11h, ...)
- tile_y          smallint      │ which 16×16 square of the world grid
- tile_x          smallint      ┘   PK: (run_id, parameter_id, block, tile_y, tile_x, reference_time)
- lead_minutes    integer[]     the lead times in this row, e.g. {0,60,120,180,240,300}
+ lead_minutes    smallint      │ forecast lead time in minutes (0, 60, 120, ...)
+ tile_y          smallint      │ which 32×32 square of the world grid
+ tile_x          smallint      ┘   PK: (run_id, parameter_id, lead_minutes, tile_y, tile_x, reference_time)
  level_count     smallint      1 for single-level parameters; 27, 33 or 37 for pressure levels; 33 for height levels
- data            bytea         every value: 4 bytes each (little-endian float32), in [lead][level][y][x] order
+ data            bytea         every value: 4 bytes each (little-endian float32), in [level][y][x] order
 ```
 
-The key point is the `data` column. `bytea` is a byte array, so it holds thousands of float32 values back to back. A single-level tile is 1,536 values (6,144 bytes); a 37-level pressure tile is 56,832 values (227,328 bytes, about 110 KB after lz4).
+The key point is the `data` column. `bytea` is a byte array, so it holds thousands of float32 values back to back. A single-level tile is 1,024 values (**4,096 bytes** — safely above PostgreSQL's ~2 KB TOAST threshold); a 37-level pressure tile is 37,888 values (**151,552 bytes**, ~45 KB after lz4).
 
-`tile_y` and `tile_x` are tile numbers in the **world** grid (2560×1920 cells, so 160×120 tiles). The same square of the earth has the same tile number whether it was loaded as part of MissionLand or the whole world.
+`tile_y` and `tile_x` are tile numbers in the **world** grid (`2560×1920` cells, so `80×60` tiles — exact multiples of 32 with zero padding on World). The same square of the earth has the same tile number whether it was loaded as part of MissionLand or the whole world.
 
 ## Finding one value in a tile
 
-The values are laid out `[lead][level][y][x]`, so x changes fastest:
+The values are laid out `[level][y][x]`, so `x` changes fastest:
 
 ```text
-index       = ((lead_index × level_count + level) × 16 + y) × 16 + x        (0-based)
+index       = (level × 32 + y) × 32 + x        (0-based)
 byte offset = 4 × index
 ```
 
-`lead_index` is the position in `lead_minutes` (0 for the first), not the lead time itself.
-
-Example: a 37-level pressure tile, cell y=3, x=11, level 5, third lead time (index 2):
+Example: a 37-level pressure tile, cell `y=3, x=11`, level `5`:
 
 ```text
-index = ((2 × 37 + 5) × 16 + 3) × 16 + 11 = 20,283   →  bytes 81,132 to 81,135
+index = (5 × 32 + 3) × 32 + 11 = 5,227   →  bytes 20,908 to 20,911
 ```
 
-In C#, `TileScheme.ValueIndex(leadIndex, levelCount, level, y, x)` computes the index.
+In C#, `TileScheme.ValueIndex(level, y, x)` computes the index.
 
 ## Reading values in C#
 
 `TileData.Values(data)` reinterprets the bytes as a `ReadOnlySpan<float>` without copying:
 
 ```csharp
-var values = TileData.Values(tile.Data);                       // ReadOnlySpan<float>
-var t = values[TileScheme.Default.ValueIndex(2, tile.LevelCount, 5, 3, 11)];
+var values = TileData.Values(tile.Data);                  // ReadOnlySpan<float>
+var t = values[TileScheme.Default.ValueIndex(5, 3, 11)];
 ```
 
 This is the fast path for anything that reads many values. It assumes a little-endian machine (x64 and Arm64 both are) and throws `PlatformNotSupportedException` otherwise.
 
 ## Reading values in SQL
 
-The `Initial` migration creates two functions:
+The `AddTilePartitioning` migration creates two functions:
 
-| Function | Returns | Use it for | Measured |
-|---|---|---|---|
-| `tile_value(data bytea, i integer)` | `real` | one value; `i` is the 0-based index above | about 4 ms per query for one value |
-| `tile_values(data bytea)` | `real[]` | a whole tile; array subscript = index + 1 | about 16–33 ms per 37-level pressure tile |
+| Function | Returns | Use it for |
+|---|---|---|
+| `tile_value(data bytea, i integer)` | `real` | one value; `i` is the 0-based index above |
+| `tile_values(data bytea)` | `real[]` | a tile or byte slice; array subscript = index + 1 |
 
-Both are exact: every value of 12 real tiles (436,224 values across single, height and pressure levels) decoded bit-for-bit identical, as did NaN, ±Infinity, −0, the largest float32 and subnormals.
+Both are exact: every value decoded bit-for-bit identical, including NaN, ±Infinity, −0, the largest float32 and subnormals.
 
 **One value:**
 
 ```sql
-SELECT tile_value(t.data, ((2 * t.level_count + 5) * 16 + 3) * 16 + 11) AS temperature_k
+SELECT tile_value(t.data, (5 * 32 + 3) * 32 + 11) AS temperature_k
 FROM tile t JOIN parameter p ON p.id = t.parameter_id
-WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1      -- pick the run
-  AND p.code = 'temperature_on_pressure_levels' AND t.block = 0 AND t.tile_y = 75 AND t.tile_x = 60;
+WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
+  AND p.code = 'temperature_on_pressure_levels' AND t.lead_minutes = 120
+  AND t.tile_y = 37 AND t.tile_x = 30;
 ```
 
-**A time series at one point** (every lead time, across blocks). `WITH ORDINALITY` numbers are `bigint`, so cast the index to `int`:
+**A time series at one point** (every lead time; `substring()` only fetches 4 bytes per row):
 
 ```sql
-SELECT l.lead_minutes,
-       tile_value(t.data, ((((l.idx - 1) * t.level_count + 0) * 16 + 3) * 16 + 11)::int) AS value
+SELECT t.lead_minutes,
+       tile_value(t.data, (5 * 32 + 3) * 32 + 11) AS value
 FROM tile t JOIN parameter p ON p.id = t.parameter_id
-CROSS JOIN LATERAL unnest(t.lead_minutes) WITH ORDINALITY l(lead_minutes, idx)
-WHERE p.code = 'temperature_at_screen_level' AND t.tile_y = 75 AND t.tile_x = 60
-ORDER BY 1;          -- 25 rows in about 6 ms
+WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
+  AND p.code = 'temperature_on_pressure_levels'
+  AND t.tile_y = 37 AND t.tile_x = 30
+ORDER BY t.lead_minutes;
 ```
 
-**A whole tile:**
+**Slice-first pattern for a single level across many tiles (2D map overlay):**
+
+Never call `tile_value(data, ...)` in a loop over cells, and don't fetch all 37 levels when you only need one. Slice the 4,096-byte level with `substring()` first (1-based byte offset = `level * 4096 + 1`), then decode only that slice:
 
 ```sql
-SELECT tile_values(t.data) FROM tile t WHERE ...;     -- real[] of 56,832 values for a pressure tile
+SELECT t.tile_y, t.tile_x,
+       tile_values(substring(t.data FROM (5 * 4096 + 1) FOR 4096)) AS level_values
+FROM tile t JOIN parameter p ON p.id = t.parameter_id
+WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
+  AND p.code = 'temperature_on_pressure_levels' AND t.lead_minutes = 360;
 ```
 
-**To find the tile for a latitude and longitude:** row `i = round((lat − Lat0) / DLat)` and column `j = round((lon − Lon0) / DLon)` from the `grid` table (`GlobalGrid.Fractional` in C#), then `tile_y = i / 16`, `y = i % 16`, `tile_x = j / 16`, `x = j % 16`.
+In C# (as in `PostgresTileBackend`), selecting `substring(data FROM $offset FOR 4096)` transfers **4 KB** per tile instead of **148 KB**, cutting concurrent MissionLand 850 hPa area reads from ~948 ms down to **8.2 ms** (~971 req/s).
+
+**To find the tile for a latitude and longitude:** row `i = round((lat − origin_latitude) / latitude_step)` and column `j = round((lon − origin_longitude) / longitude_step)` from the `grid` table (`GlobalGrid.Fractional` in C#), then `tile_y = i / 32`, `y = i % 32`, `tile_x = j / 32`, `x = j % 32`.
 
 **Always pass `reference_time`** in the `WHERE` clause, as well as `run_id`, so PostgreSQL only looks in that day's partition.
 
@@ -143,23 +150,21 @@ The fix is to make an uncompressed copy once and read from that:
 
 ## TileBuilder: cutting fields into tiles
 
-Source: [TileBuilder.cs](../src/Weather.Core/TileBuilder.cs). It runs once per **block**, that is one parameter and one 6-hour window.
+Source: [TileBuilder.cs](../src/Weather.Core/TileBuilder.cs). It runs once per **file** (one parameter and one forecast lead time).
 
 **Input:**
-* `range`: the crop, already widened to whole tiles by `TileScheme.AlignToTiles`.
-* `leadMinutes`: the lead time of each field.
-* `leads`: one entry per lead time, each `float[level][row * cols + col]`, covering the crop.
+* `range`: the crop, already widened to whole 32×32 tiles by `TileScheme.AlignToTiles`.
+* `slab`: one decoded `FieldSlab` covering all levels of the crop.
 
 **What it does:**
-1. Loops over the tiles in the crop by world tile number (`range.I0 / 16` is the first tile row, and so on). `r0` and `c0` are where that tile's corner sits inside the crop.
+1. Loops over the tiles in the crop by world tile number (`range.I0 / 32` is the first tile row, and so on). `r0` and `c0` are where that tile's corner sits inside the crop.
 2. Rents pooled 64 MiB-capped byte slabs from `ArrayPool<byte>.Shared` (4 bytes per value) and views each tile's slice as `Span<float>` with `MemoryMarshal.Cast`, so the floats are written straight into the bytes that COPY sends. There is no separate encoding step and no extra copy.
-3. For each lead time, each level and each of the 16 rows, copies 16 contiguous floats. This produces the `[lead][level][y][x]` order.
-4. Records a `BuiltTile`: tile numbers, lead minutes, level count and the bytes.
+3. For each level and each of the 32 rows, copies 32 contiguous floats. This produces the `[level][y][x]` order.
+4. Records a `BuiltTile`: tile numbers, level count and the bytes.
 
 **Things to know:**
-* **The crop must be aligned to whole tiles.** If it weren't, the copies would read past the edge of the crop. The world grid divides exactly by 16 in both directions.
-* **Alignment stores a little extra.** The MissionLand box is 278×227 cells; widened to whole tiles it is 288×240, so about 9% of the stored values are just outside the box.
-* **Tile buffers are pooled (P2).** `TileBuilder.Build` rents 64 MiB-capped slabs from `ArrayPool<byte>.Shared` (`TileBatch : IDisposable`) and slices each tile as `ReadOnlyMemory<byte>`, avoiding 227 KB large-object-heap allocations per pressure tile (~2.1 GB per full-day run).
+* **The crop must be aligned to whole tiles.** The world grid (`2560×1920`) divides exactly by 32 in both directions (`80×60` tiles).
+* **Tile buffers are pooled (P2).** `TileBuilder.Build` rents 64 MiB-capped slabs from `ArrayPool<byte>.Shared` (`TileBatch : IDisposable`) and slices each tile as `ReadOnlyMemory<byte>`, avoiding large-object-heap allocations per pressure tile.
 
 ## Why tiles: the cost of one row per value
 

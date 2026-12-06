@@ -186,7 +186,7 @@ See §7.4 for numbers under load.
 | Idea | Why |
 |---|---|
 | **One row per field** (parameter × level × lead × whole area, as `real[]`) | This was the leading simple design for MissionLand: about −500 to −700 lines, plain SQL `data[i]`, and maps ~300 ms → a few ms. **It doesn't survive R3/R4.** A global field is about **20 MB per row**, and reading any value decompresses the whole row: a 3D lookup across 2 levels and 2 leads decompresses about 80 MB, and an altitude-to-pressure lookup (all 37 levels) about 740 MB. Even for MissionLand, point and profile reads decompress 6–40× more data than tiles. Also, Npgsql binary COPY of `float[]` sends 8 bytes per value. |
-| **Tiles with one lead per row** (16×16 × all levels × 1 lead) | It drops the 6-lead blocks, so each file maps to its own rows and B1 goes away. But a single-level tile would be 1 KB, below PostgreSQL's ~2 KB compression threshold, so it would be stored uncompressed with high per-row overhead. Blocks also let one row cover time interpolation. **Still open:** measure it rather than guess (see §8). |
+| **Tiles with one lead per row (`32×32 × 1 lead`)** | **Adopted (6 Dec 2026).** While `16×16 × 1 lead` drops single-level tiles below PostgreSQL's 2 KB TOAST threshold (1 KB), **`32×32 × 1 lead`** makes every single-level tile **4 KB** (100% TOAST LZ4 compressed) and every 37-level tile **148 KiB** (33% smaller than `16×16 × 6h`). Dropped 6-hour blocks, removed ~400 net lines, cut ingest peak RSS by ~40–50% (`0.53–0.72 GB`), shrank storage ~5% per cell, and—with SQL `substring()` slicing—accelerated `position` 3–12×, `profile` 1.3–1.4×, and `area` 53–104×. |
 
 ### 5.3 Fail the simplicity gate (recorded, not recommended)
 
@@ -282,15 +282,18 @@ dotnet run -c Release --project tools/Weather.ReadHarness.Load -- --Load:Duratio
 - **Area:** one sampled cell of a binary MissionLand area matched SQL.
 - **Errors:** a missing level, unknown parameter or missing lead return clear 400/404 responses.
 
-### 7.4 First smoke numbers (`tiles` backend, JSON, 850 hPa temperature, 10 s runs, busy machine; indicative only)
+### 7.4 Read-harness numbers (`tiles` backend, `Format=bin`, 850 hPa temperature, AC power, 0 errors)
 
-| Pattern | 1 client | 8 clients | 32 clients |
-|---|---|---|---|
-| Point time series (25 leads, 5 tile rows) | p50 6 ms, 131–152 req/s | 21–26 ms, 297–373 req/s | 94–95 ms, ~335 req/s |
-| Vertical profile (37 levels, 1 tile row) | p50 3 ms, 271–288 req/s | 6–9 ms, 881–1,280 req/s | 25–26 ms, ~1,200 req/s |
-| Whole MissionLand area (270 tile rows) | p50 206–210 ms, ~5 req/s | 1.6 s | 6 s |
+| Pattern | Concurrency | `16×16 × 6h` (v0.1.0 layout) | `32×32 × 1 lead` + SQL `substring()` (6 Dec) | Speedup |
+|---|---|---|---|---|
+| **Point time series (`position`, 25 leads)** | 1 | 428 req/s (p50 2.12 ms) | **1,358 req/s (p50 0.73 ms)** | **3.2×** |
+| | 8 | 474 req/s (p50 16.69 ms) | **5,876 req/s (p50 1.30 ms)** | **12.4×** |
+| **Vertical profile (`profile`, 37 levels)** | 1 | 1,083 req/s (p50 0.88 ms) | **1,436 req/s (p50 0.67 ms)** | **1.3×** |
+| | 8 | 1,908 req/s (p50 4.12 ms) | **2,598 req/s (p50 2.98 ms)** | **1.4×** |
+| **Whole MissionLand area (`area`, 1 level)** | 1 | 8.5 req/s (p50 118.4 ms) | **451.6 req/s (p50 2.07 ms)** | **53×** |
+| | 8 | 9.3 req/s (p50 947.6 ms) | **971.2 req/s (p50 8.16 ms)** | **104×** |
 
-Each area request decompresses about 61 MB of 37-level tiles to return 63k values. A tile cache, or fetching only the needed level slice, would fix that. It matters for map displays, not aircraft. A single binary area request took 0.14 s.
+With `32×32 × 1 lead`, `PostgresTileBackend` slices the requested 4-byte cell (`position`) or 4,096-byte level (`area`) in SQL via `substring(data FROM offset FOR len)`, avoiding transferring and decompressing the other 36 levels.
 
 ### 7.5 Bugs fixed while building it
 - **NaN in the results file:** results JSON failed when a run had no successful requests (latencies NaN). Fixed by allowing named floating-point literals.
@@ -326,12 +329,13 @@ Each area request decompresses about 61 MB of 37-level tiles to return 63k value
 
 ## 9. Recommended next steps (in order)
 
-1. **Mmap file reads (idea 9):** **Done.** Switched `NetCdfFieldReader` to `MemoryMappedFile` + `H5File.Open(MemoryMappedViewAccessor)`. Client `sys` CPU dropped **−70%** (20.4 s → 6.1 s), total client CPU dropped **−37%** (41.0 s → 26.0 s), peak RSS stayed flat (1.06–1.28 GB), and `verify` matched 60/60 files bit-for-bit.
-2. **Store source wind speed and direction (idea 1):** **Done.** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; `tile_20261202` shrank from 1,010 MB to **753–756 MB (−25.1%)**, wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
-3. **Writer cap (idea 4):** **Done.** Swept 1 / 2 / 4 / 8 writers (with mmap): `writers=4` hit **9.87–10.08 s** wall time (db sum 32–33 s vs 72–89 s at 10 writers); `writers=2` hit **10.12–10.42 s** with the lowest client CPU (24.5 s) and db sum (17 s). Capped at `MaxDbWriters = 4` in `Ingester`.
-4. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
-5. **Harness:** aircraft trajectory pattern plus a tile-cache backend (§7.6). This leads into the shared reader library (idea 10).
-6. **Overnight World load** to replace the scaled estimates.
+1. **Mmap file reads (idea 9):** **Done (6 Dec).** Switched `NetCdfFieldReader` to `MemoryMappedFile` + `H5File.Open(MemoryMappedViewAccessor)`. Client `sys` CPU dropped **−70%** (20.4 s → 6.1 s), total client CPU dropped **−37%** (41.0 s → 26.0 s), peak RSS stayed flat, and `verify` matched 60/60 files bit-for-bit.
+2. **Store source wind speed and direction (idea 1):** **Done (6 Dec).** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
+3. **Writer cap (idea 4):** **Done (6 Dec).** Swept 1 / 2 / 4 / 8 writers (with mmap): `writers=4` hit **9.87–10.08 s** wall time (db sum 32–33 s vs 72–89 s at 10 writers). Capped at `MaxDbWriters = 4` in `Ingester`.
+4. **32×32 × 1-lead tiles + SQL `substring()` slicing (settled §6/§8 + idea 7):** **Done (6 Dec).** Dropped 6-hour blocks (`lead_minutes smallint` in PK), removed ~400 net lines, cut ingest peak RSS to **0.53–0.72 GB** (−40–50%), shrank disk ~5% per cell (`844 MB` for `320×256` MissionLand), and boosted reads 1.3–104× (see §7.4). Also split EF entities/configs into `Entities/` + `Configurations/`, added metadata FKs, pooled `DbContextFactory`, and isolated benchmark migrations into `Weather.Benchmarks`.
+5. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
+6. **Harness:** aircraft trajectory pattern plus an LRU tile-cache backend (§7.6). This leads into the shared reader library (idea 10).
+7. **Overnight World load** to replace the scaled estimates.
 
 Each step is small and keeps the code as simple as it is now, or simpler.
 
