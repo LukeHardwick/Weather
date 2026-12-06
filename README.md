@@ -14,7 +14,7 @@ Results and recommendations: [docs/spike-report.md](docs/spike-report.md).
 | `src/Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, migrations, binary COPY writer. |
 | `src/Weather.Ingest` | Command-line ingester and verifier. |
 | `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, decode/encode costs, `bytea` vs `real[]` tiles, WAL compression, block memory profiling. |
-| `tools/Weather.ReadHarness` | Measuring tool, not the product API: ASP.NET Core minimal API serving point/profile/area reads from pluggable storage backends (`IReadBackend`). See [docs/research-rethink.md](docs/research-rethink.md#7-read-harness-tools). |
+| `tools/Weather.ReadHarness` | Measuring tool, not the product API: ASP.NET Core minimal API serving point/profile/area reads from pluggable storage backends (`tiles` and `HybridCache`-backed `tiles-cached`). See [docs/research-rethink.md](docs/research-rethink.md#7-read-harness-tools). |
 | `tools/Weather.ReadHarness.Load` | Closed-loop HTTP load generator for the harness (req/s, p50/p95/p99 per backend × pattern × concurrency). |
 | `tests/Weather.Tests` | Unit tests, plus four database tests (`PartitionTests`) that are skipped without a connection string. |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
@@ -89,9 +89,10 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
   the ingester owns the ids, so delete a run's tiles explicitly.
 * **Wind** is stored directly as the source `wind_speed_*` and `wind_direction_*` fields (exact float32, no
   ingest-time u/v derivation; u/v conversion is a read-time concern when interpolating).
-* A run is marked `complete` only when every block loaded; readers should ignore other runs.
+* A run is marked `complete` only when every file loaded with no remaining failures; readers should ignore other runs.
+* Concurrent ingests for the same `(dataset, coverage, reference_time)` are serialised via a PostgreSQL session advisory lock.
+* Large multi-level fields (e.g. `World`, > 64 MiB raw) automatically stream in 128-row horizontal bands (matching Met Office 128×128 NetCDF chunks) so client peak RSS stays bounded regardless of core count.
 
 ## Known limitations
 
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.
-* Don't run two ingests of the same run and coverage at once: both try to create the `model_run` row (review item C7).

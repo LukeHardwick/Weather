@@ -4,13 +4,15 @@
 
 ## Where things stand
 
-The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area (default), using **32×32 × 1-lead exact float32 `bytea` tiles** with raw source wind fields, memory-mapped NetCDF reads, and a 4-writer PostgreSQL cap.
+The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by hand) into PostgreSQL 17, cropped to the NATO MissionLand area (default), using **32×32 × 1-lead exact float32 `bytea` tiles** with raw source wind fields, memory-mapped NetCDF reads, 128-row band streaming for World-scale memory bounding, and a 4-writer PostgreSQL cap.
 
-* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **10.8–11.4 s** (`scripts/timed-ingest.sh final-32x32-1h 2` on 6 Dec, AC power; client CPU **24.9 s** (`18.9u / 6.0s`), DB sum **35–37 s**, peak RSS **0.53–0.72 GB** — down from 12.3–13.6 s wall, 41 s CPU, 75–91 s DB sum, and 1.2–1.3 GB RSS before the 6 Dec improvements).
-* **Storage:** **844 MB** total (`787 MB` tile data) as 100,720 tile rows covering `320×256` aligned cells (~5% smaller per cell than the earlier `16×16 × 6h` layout, and 100% TOAST LZ4 compressed).
-* **Reads (`Weather.ReadHarness`, binary, 850 hPa temp, 8 clients):** `position` **5,876 req/s** (p50 1.30 ms), `profile` **2,598 req/s** (p50 2.98 ms), whole MissionLand `area` **971 req/s** (p50 8.16 ms, 318 MB/s) using SQL `substring()` slicing.
-* **Schema & EF Core:** entities split into `src/Weather.Data/Entities/`, `IEntityTypeConfiguration<T>` per model in `src/Weather.Data/Configurations/`, descriptive column names, FKs on all metadata tables, pooled `DbContextFactory`, two clean migrations (`Initial` pure EF-generated + `AddTilePartitioning` SQL-only), and benchmark tables isolated into `BenchDbContext` + `benchmarks/Weather.Benchmarks/Migrations/` (`__EFBenchMigrationsHistory`).
-* **Accuracy & Tests:** `verify` on 60 random files matches bit-for-bit (including raw wind); all **23 tests** (19 unit + 4 PostgreSQL `PartitionTests`) pass with 0 build warnings.
+* **Loading:** a full day (1,259 files, 32.6 GB, 53 parameters) loads in **9.75–10.13 s** (`scripts/timed-ingest.sh` on 6 Dec, AC power; client CPU **23.8–24.1 s** (`18.3u / 5.5s`), DB sum **31.5–32.8 s**, peak RSS **0.51–0.66 GB** — down from 12.3–13.6 s wall, 41 s CPU, 75–91 s DB sum, and 1.2–1.3 GB RSS before the 6 Dec improvements).
+* **Storage:** **844 MB** total (`787 MB` tile data) as 100,720 tile rows covering `320×256` aligned cells (~5% smaller per cell than `16×16 × 6h`, 100% TOAST LZ4 compressed). Scales 60× to **~50–55 GB / day** for a full `World` (`2560×1920`) run (~10–20 min estimated wall time, < 1–2 GB client RAM with 128-row band streaming).
+* **Reads (`Weather.ReadHarness`, binary, 850 hPa temp, 8 clients):**
+  * `tiles` (uncached SQL `substring()` + `lead_minutes = ANY(...)`): `position` **5,913 req/s** (p50 1.30 ms), `profile` **2,510 req/s** (p50 3.15 ms), whole MissionLand `area` **898 req/s** (p50 8.76 ms, 294 MB/s).
+  * `tiles-cached` (`Microsoft.Extensions.Caching.Hybrid` 10.11.1, 256 MB L1 cap): `profile` **63,898 req/s** (p50 0.09 ms, up to **83,726 req/s** at 32c), `area` **1,893 req/s** (p50 3.24 ms, 620 MB/s).
+* **Schema, reliability & tests:** entities split into `src/Weather.Data/Entities/`, `IEntityTypeConfiguration<T>` per model in `src/Weather.Data/Configurations/`, descriptive column names, FKs on all metadata tables, pooled `DbContextFactory`, two clean migrations (`Initial` + `AddTilePartitioning`), benchmark tables isolated in `BenchDbContext` (`benchmarks/Weather.Benchmarks/Migrations/`), session advisory lock on `model_run` ingest, and all 11 audit bugs fixed.
+* **Accuracy & Tests:** `verify` on 60 random files matches bit-for-bit (including tile shape/level-count checks and raw wind); all **26 tests** (22 unit + 4 PostgreSQL `PartitionTests`) pass with 0 build warnings.
 
 ## Documents
 
@@ -67,10 +69,10 @@ The spike loads Met Office Global Deterministic 10km NetCDF files (downloaded by
 * **PostgreSQL:** 17.12 in the `weather-postgres` container on `localhost:5432`, database and user `weather`. Docker runs in **Colima** (6 CPUs, 8 GB) on this Mac.
   * **Stopped at 10:35 on 3 December** (PostgreSQL first, then `colima stop`) to free memory. Start it again with `colima start`, then `docker-compose up -d` in the repository folder. The data is kept in the `testing_pgdata` volume.
   * Effective settings (since 3 Dec, 10:16): `shared_buffers=1GB`, `max_wal_size=4GB`, `default_toast_compression=lz4`, `wal_compression=lz4`, `checkpoint_timeout=15min`. The `weather` database also has the `pg_walinspect` extension.
-* **Loaded data:** the 2026-12-02 00Z MissionLand run as `32×32 × 1-lead` float32 `bytea` tiles, status `complete`, partition `tile_20261202` (**844 MB**, `100,720` tiles, verified bit-for-bit on 60 files). No World run is loaded.
+* **Loaded data:** the 2026-12-02 00Z MissionLand run (`run_id = 9`) as `32×32 × 1-lead` float32 `bytea` tiles, status `complete`, partition `tile_20261202` (**844 MB**, `100,720` tiles, verified bit-for-bit on 60 files). No World run is loaded.
 * **Migrations:** two clean migrations in `src/Weather.Data/Migrations/` (`20261206103336_Initial` pure EF-generated + `20261206103356_AddTilePartitioning` SQL-only), plus an isolated `BenchDbContext` migration in `benchmarks/Weather.Benchmarks/Migrations/` using `__EFBenchMigrationsHistory`.
 * **Source files:** `data/raw/20261202T0000Z` (1,259 files, 32.6 GB) and `data/samples`.
-* **Stack:** .NET 10.0.5 (Arm64), EF Core 10, Npgsql 10, PureHDF 2.2, BenchmarkDotNet 0.15.8, xunit v3 on Microsoft.Testing.Platform.
+* **Stack:** .NET 10.0.5 (Arm64), EF Core 10, Npgsql 10, `Microsoft.Extensions.Caching.Hybrid` 10.11.1 (in `Weather.ReadHarness`), PureHDF 2.2, BenchmarkDotNet 0.15.8, xunit v3 on Microsoft.Testing.Platform.
 
 **Reproduce the current state:**
 
@@ -125,34 +127,26 @@ dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*WalC
 * one pressure tile with `tile_values`: 16–33 ms
 * all 270 tiles of a pressure block: 4.3 s
 
-## What to do next
+## What to do next (start here in the next session)
 
-### 1. Decide which round-2 items to apply
+### 1. Build the 50-aircraft 3D trajectory benchmark (`Weather.ReadHarness` + `Weather.ReadHarness.Load`)
+This is the next highest-value step (validates R2/R4/R5 directly against the real 6DOF flight-simulation workload):
+* Add a 4D point lookup endpoint (e.g. `/{backend}/runs/{id}/aircraft` or `/point3d`) taking `(lat, lon, altitudeM, validTime)` and returning interpolated temperature, wind speed/direction (converted to u/v before interpolating), relative humidity, and vertical velocity:
+  * `2×2` horizontal stencil × `2` bracketing forecast leads × altitude→pressure via `geopotential_height_on_pressure_levels` (with hinted monotonic level bracketing + cross-parameter level map for 37- vs 33-level parameters).
+* Add a `trajectory` pattern to `Weather.ReadHarness.Load` simulating **50, 200, and 500 aircraft** flying continuous 3D paths (~250 m/s, 1 Hz ticks, crossing `32×32` seams and an hourly lead rollover `:59:55 → :00:05`).
+* Benchmark `tiles` (uncached) vs `tiles-cached` (`HybridCache`), reporting steady-state p50/p95/p99/max latency, cold-miss/rollover spikes, and working-set RAM.
 
-[review-round-2.md](review-round-2.md) lists the ★ items and an order of work. After the float32 change:
+### 2. High-leverage novel experiments (optional, after #1)
+* **Troposphere-first level ordering + `fillfactor = 100` on daily partition PKs:** check if Met Office pressure levels are stored top-down (`0.4 hPa` first); reversing to surface-first speeds up tropospheric LZ4 `substring()` reads 1.5–3×.
+* **PG17 batched multi-parameter fetch (`= ANY` / `UNNEST`)** for cold aircraft misses (1 round-trip instead of 10–12).
+* **Look-ahead edge prefetch + hourly lead-rollover trickle** on top of `HybridCache` to eliminate p99/max seam and `:00:00` rollover spikes.
+* **Double-buffered band pipelining** in `Ingester.cs` for ~25–40% faster `World` multi-level ingest.
 
-* **Done (3–4 Dec):** P2 (pooled `TileBatch` + direct COPY), P9 (`ReadAndEncodeBlockAsync` scope + `Wind.ToComponentsInPlace`), P10 (per-level 4 MB chunk cache + pooled `FieldSlab`), P15 (WAL compression), B1, B2, B5 (duplicate files), B6 (`verify` filters), B8 (300 s default command timeout + failure DB timing), C5 (unpaired wind leads and remaining failed files block `complete`), plus no-op re-run fix; **S11 + D10** (single squashed `Initial` migration with `(run_id, parameter_id, block, tile_y, tile_x, reference_time)` PK), **S12** (dropped `ingested_file.read_ms`), **D7** (post-load `VACUUM (FREEZE, ANALYZE)` with separate `FreezeMs` reporting), and removal of all junior replica/point-layout code (findings consolidated in [junior-import-findings.md](junior-import-findings.md), keeping [`JuniorSchema.sql`](../JuniorSchema.sql)).
-* **Still open:**
-  * Clean-up: S14, S15 (file finder), S16
-  * Writer pipeline & DB tuning: P11, P8
-* **Obsolete / retired:** B3 and B4 (no codec), P6 (no codec), S13 (superseded by P10's pooled `FieldSlab : IDisposable`), and B7 (junior replica removed).
-* **Partly done:** D4. The SQL decode functions now exist; `block = ANY` in readers does not.
+### 3. Overnight `World` load & consumer questions
+* Run an overnight `World` (`--coverage World`) load to replace the scaled **~50–55 GB / day** (~10–20 min) estimate with measured numbers.
+* Resolve the consumer product questions in [research-rethink.md §8](research-rethink.md#8-open-questions) (required parameters/levels, retention window, units, NaN vs NULL, derived outputs).
 
-### 2. Remaining consumer questions
-
-Schema questions are now answered by [`JuniorSchema.sql`](../JuniorSchema.sql) and summarised in [junior-import-findings.md](junior-import-findings.md). Remaining open consumer questions (read patterns, cell-boundary tables, `cloud_layers`/`precipitation_type` derivation, `NaN` expectations, unit conversions) are listed at the end of that document.
-
-### 3. Re-measure
-
-**On a quiet machine,** time the full day again with `scripts/timed-ingest.sh` (several runs). This checks the current code (B1/B2) and server settings (`wal_compression=lz4`, `checkpoint_timeout=15min`) against the 13.7–16.3 s from the morning of 3 December.
-
-These were not re-run after the switch to float32:
-* the junior's world 10 m wind case (7.4 s, 447 MB with 16-bit tiles)
-* the EF Core vs COPY tile benchmarks (`InsertTilesBenchmarks`)
-
-(`DecodeBenchmarks` and `WindEncodeBenchmarks` were re-run on 3 December after P2/P9/P10; see [spike-report.md](spike-report.md#reading-and-encoding).)
-
-The whole-world size estimate is now about 70 GB per day; it is scaled from MissionLand, not measured.
+*(Earlier round-2 items from [review-round-2.md](review-round-2.md) are largely complete: B1/B2/B5/B6/B8, C5, D7, D10, P2/P8/P9/P10/P15, S11/S12/S15 are all done; B3/B4/B7/P6/S13 are retired.)*
 
 ## Working agreements
 

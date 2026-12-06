@@ -282,18 +282,21 @@ dotnet run -c Release --project tools/Weather.ReadHarness.Load -- --Load:Duratio
 - **Area:** one sampled cell of a binary MissionLand area matched SQL.
 - **Errors:** a missing level, unknown parameter or missing lead return clear 400/404 responses.
 
-### 7.4 Read-harness numbers (`tiles` backend, `Format=bin`, 850 hPa temperature, AC power, 0 errors)
+### 7.4 Read-harness numbers (`Format=bin`, 850 hPa temperature, AC power, 0 errors)
 
-| Pattern | Concurrency | `16×16 × 6h` (v0.1.0 layout) | `32×32 × 1 lead` + SQL `substring()` (6 Dec) | Speedup |
-|---|---|---|---|---|
-| **Point time series (`position`, 25 leads)** | 1 | 428 req/s (p50 2.12 ms) | **1,358 req/s (p50 0.73 ms)** | **3.2×** |
-| | 8 | 474 req/s (p50 16.69 ms) | **5,876 req/s (p50 1.30 ms)** | **12.4×** |
-| **Vertical profile (`profile`, 37 levels)** | 1 | 1,083 req/s (p50 0.88 ms) | **1,436 req/s (p50 0.67 ms)** | **1.3×** |
-| | 8 | 1,908 req/s (p50 4.12 ms) | **2,598 req/s (p50 2.98 ms)** | **1.4×** |
-| **Whole MissionLand area (`area`, 1 level)** | 1 | 8.5 req/s (p50 118.4 ms) | **451.6 req/s (p50 2.07 ms)** | **53×** |
-| | 8 | 9.3 req/s (p50 947.6 ms) | **971.2 req/s (p50 8.16 ms)** | **104×** |
+| Pattern | Conc | `16×16 × 6h` (v0.1.0) | `tiles` (`32×32 × 1` + SQL `substring()`) | `tiles-cached` (`HybridCache`, 256 MB L1) |
+|---|---:|---|---|---|
+| **Point time series (`position`, 25 leads)** | 1 | 428 req/s (p50 2.12 ms) | **1,303 req/s (p50 0.76 ms)** | 380 req/s (p50 0.27 ms, p95 17 ms)* |
+| | 8 | 474 req/s (p50 16.69 ms) | **5,913 req/s (p50 1.30 ms)** | 957 req/s (p50 0.60 ms, p95 60 ms)* |
+| | 32 | — | **6,491 req/s (p50 4.60 ms)** | 1,529 req/s (p50 1.17 ms, p95 133 ms)* |
+| **Vertical profile (`profile`, 37 levels)** | 1 | 1,083 req/s (p50 0.88 ms) | 1,350 req/s (p50 0.73 ms) | **15,223 req/s (p50 0.06 ms)** |
+| | 8 | 1,908 req/s (p50 4.12 ms) | 2,510 req/s (p50 3.15 ms) | **63,898 req/s (p50 0.09 ms)** |
+| | 32 | — | 2,555 req/s (p50 12.49 ms) | **83,726 req/s (p50 0.28 ms)** |
+| **Whole MissionLand area (`area`, 1 level)** | 1 | 8.5 req/s (p50 118.4 ms) | 441 req/s (p50 2.17 ms) | **877 req/s (p50 1.00 ms, 288 MB/s)** |
+| | 8 | 9.3 req/s (p50 947.6 ms) | 898 req/s (p50 8.76 ms) | **1,893 req/s (p50 3.24 ms, 620 MB/s)** |
+| | 32 | — | 1,044 req/s (p50 29.65 ms) | **2,019 req/s (p50 13.11 ms, 661 MB/s)** |
 
-With `32×32 × 1 lead`, `PostgresTileBackend` slices the requested 4-byte cell (`position`) or 4,096-byte level (`area`) in SQL via `substring(data FROM offset FOR len)`, avoiding transferring and decompressing the other 36 levels.
+*With `32×32 × 1 lead`, `tiles` slices the requested 4-byte cell (`position`, using `lead_minutes = ANY($4)` across all 6 PK columns) or 4,096-byte level (`area`) in SQL via `substring(data FROM offset FOR len)`, and pools the 148 KB `profile` buffer via `ArrayPool<byte>` to avoid LOH churn. `tiles-cached` caches whole tiles in `HybridCache` (zero-serialization L1 `byte[]` fast path + built-in single-flight): it accelerates `profile` 11–33× and `area` ~2×, while uniform-random 25-lead `position` queries (296 MB total > 256 MB cap) thrash the cache and are better served by uncached SQL `substring()`.*
 
 ### 7.5 Bugs fixed while building it
 - **NaN in the results file:** results JSON failed when a run had no successful requests (latencies NaN). Fixed by allowing named floating-point literals.
@@ -332,10 +335,11 @@ With `32×32 × 1 lead`, `PostgresTileBackend` slices the requested 4-byte cell 
 1. **Mmap file reads (idea 9):** **Done (6 Dec).** Switched `NetCdfFieldReader` to `MemoryMappedFile` + `H5File.Open(MemoryMappedViewAccessor)`. Client `sys` CPU dropped **−70%** (20.4 s → 6.1 s), total client CPU dropped **−37%** (41.0 s → 26.0 s), peak RSS stayed flat, and `verify` matched 60/60 files bit-for-bit.
 2. **Store source wind speed and direction (idea 1):** **Done (6 Dec).** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
 3. **Writer cap (idea 4):** **Done (6 Dec).** Swept 1 / 2 / 4 / 8 writers (with mmap): `writers=4` hit **9.87–10.08 s** wall time (db sum 32–33 s vs 72–89 s at 10 writers). Capped at `MaxDbWriters = 4` in `Ingester`.
-4. **32×32 × 1-lead tiles + SQL `substring()` slicing (settled §6/§8 + idea 7):** **Done (6 Dec).** Dropped 6-hour blocks (`lead_minutes smallint` in PK), removed ~400 net lines, cut ingest peak RSS to **0.53–0.72 GB** (−40–50%), shrank disk ~5% per cell (`844 MB` for `320×256` MissionLand), and boosted reads 1.3–104× (see §7.4). Also split EF entities/configs into `Entities/` + `Configurations/`, added metadata FKs, pooled `DbContextFactory`, and isolated benchmark migrations into `Weather.Benchmarks`.
-5. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
-6. **Harness:** aircraft trajectory pattern plus an LRU tile-cache backend (§7.6). This leads into the shared reader library (idea 10).
-7. **Overnight World load** to replace the scaled estimates.
+4. **32×32 × 1-lead tiles + SQL `substring()` slicing + band streaming + bug-audit fixes (settled §6/§8 + idea 7):** **Done (6 Dec).** Dropped 6-hour blocks (`lead_minutes smallint` in PK), added `lead_minutes = ANY(...)` full-PK index lookups, pooled `ReadProfileAsync` LOH buffers, skipped redundant per-file `DELETE` on fresh runs, added 128-row band streaming for World-scale RAM bounding (bringing MissionLand ingest down to **9.75–10.13 s** wall, **0.51–0.66 GB** peak RSS, `844 MB` total; scaled World estimate now **~50–55 GB/day**), collapsed multi-slab `TileBatch`, and fixed all 11 audit bugs (including session advisory lock on `model_run` ingest).
+5. **`HybridCache`-backed `tiles-cached` backend (prototype of idea 10):** **Done (6 Dec).** Added `Microsoft.Extensions.Caching.Hybrid` (`10.11.1`) and `CachedPostgresTileBackend` (`profile` up to **83,726 req/s**, p50 **0.06–0.09 ms**; `area` up to **2,019 req/s**, **661 MB/s**).
+6. **Next session — 50-aircraft 3D trajectory benchmark (§7.6):** add the 4D interpolated aircraft endpoint (altitude→pressure via geopotential height, hinted monotonic bracketing, u/v wind interpolation) and continuous 3D flight trajectory load pattern to compare `tiles` vs `tiles-cached` at 50/200/500 aircraft.
+7. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
+8. **Overnight World load** to replace the scaled ~50–55 GB/day estimate.
 
 Each step is small and keeps the code as simple as it is now, or simpler.
 
