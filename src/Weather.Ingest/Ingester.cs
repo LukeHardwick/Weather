@@ -156,7 +156,7 @@ public sealed partial class Ingester(
         await db.Database.ExecuteSqlAsync($"SELECT ensure_tile_partition({referenceTime})", ct);
 
         LogFilesPlanned(pending.Count, done.Count);
-        var parameterIds = await RegisterParametersAsync(db, dataset.Id, pending, ct);
+        var parameters = await RegisterParametersAsync(db, dataset.Id, pending, ct);
 
         // Up to `concurrency` files decoded/encoded in parallel; database writes are capped at `MaxDbWriters`
         // (review item P8) to avoid PostgreSQL writer contention.
@@ -169,7 +169,7 @@ public sealed partial class Ingester(
             var dbTime = new Stopwatch();
             try
             {
-                var m = await ProcessFileAsync(file, run, isNewRun, parameterIds, range, scheme, sizes[file.Path], dbWriters, dbTime, token);
+                var m = await ProcessFileAsync(file, run, isNewRun, parameters, range, scheme, sizes[file.Path], dbWriters, dbTime, token);
                 metrics.Add(m);
                 var fileDone = Interlocked.Increment(ref completed);
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
@@ -247,9 +247,9 @@ public sealed partial class Ingester(
     /// before any file runs; workers then only read the returned map. Another ingest may add the same code at the
     /// same time (review item B2), so rows go in with ON CONFLICT DO NOTHING and the ids are read back afterwards.
     /// </summary>
-    private static async Task<Dictionary<string, short>> RegisterParametersAsync(WeatherDbContext db, short datasetId, List<MetOfficeFileName> files, CancellationToken ct)
+    private static async Task<Dictionary<string, (short Id, int LevelCount)>> RegisterParametersAsync(WeatherDbContext db, short datasetId, List<MetOfficeFileName> files, CancellationToken ct)
     {
-        var known = await LoadParameterIdsAsync(db, datasetId, ct);
+        var known = await LoadParametersAsync(db, datasetId, ct);
         var missing = false;
         foreach (var file in files.DistinctBy(f => f.ParameterCode).Where(f => !known.ContainsKey(f.ParameterCode)))
         {
@@ -264,11 +264,44 @@ public sealed partial class Ingester(
         }
 
         // Read back even when every insert was skipped: then another ingest added the rows, with its own ids.
-        return missing ? await LoadParameterIdsAsync(db, datasetId, ct) : known;
+        return missing ? await LoadParametersAsync(db, datasetId, ct) : known;
     }
 
-    private static Task<Dictionary<string, short>> LoadParameterIdsAsync(WeatherDbContext db, short datasetId, CancellationToken ct) =>
-        db.Parameters.Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, p => p.Id, ct);
+    private static Task<Dictionary<string, (short Id, int LevelCount)>> LoadParametersAsync(WeatherDbContext db, short datasetId, CancellationToken ct) =>
+        db.Parameters
+            .Where(p => p.DatasetId == datasetId)
+            .ToDictionaryAsync(p => p.Code, p => (p.Id, Math.Max(1, p.Levels.Length)), ct);
+
+    /// <summary>
+    /// Splits a coverage range into horizontal bands so no single slab/batch exceeds <paramref name="maxBandBytes"/>
+    /// (default 64 MiB), aligned to 128-row Met Office HDF5 chunks (4 x 32-row tile rows) when possible.
+    /// Small coverages (e.g. MissionLand) and single-level World fields fit in one band; multi-level World fields
+    /// stream in 128-row (~46 MiB) bands so client RSS stays bounded regardless of core count.
+    /// </summary>
+    internal static IReadOnlyList<CellRange> SplitBands(CellRange range, TileScheme scheme, int levelCount, long maxBandBytes = 64L * 1024 * 1024)
+    {
+        var bytesPerTileRow = (long)Math.Max(1, levelCount) * scheme.TileHeight * range.Cols * sizeof(float);
+        var tileRowsPerBand = (int)Math.Max(1, maxBandBytes / bytesPerTileRow);
+        if (scheme.TileHeight <= 128 && tileRowsPerBand * scheme.TileHeight >= 128)
+        {
+            var chunkTileRows = 128 / scheme.TileHeight;
+            tileRowsPerBand = tileRowsPerBand / chunkTileRows * chunkTileRows;
+        }
+
+        var bandRows = tileRowsPerBand * scheme.TileHeight;
+        if (bandRows >= range.Rows)
+        {
+            return [range];
+        }
+
+        var bands = new List<CellRange>((range.Rows + bandRows - 1) / bandRows);
+        for (var i0 = range.I0; i0 <= range.I1; i0 += bandRows)
+        {
+            bands.Add(new CellRange(i0, Math.Min(range.I1, i0 + bandRows - 1), range.J0, range.J1));
+        }
+
+        return bands;
+    }
 
     /// <summary>
     /// Encoded tiles for one file, holding only pooled byte buffers so the raw NetCDF float slab can be returned
@@ -286,62 +319,88 @@ public sealed partial class Ingester(
         public void Dispose() => Batch.Dispose();
     }
 
-    private async Task<FileMetric> ProcessFileAsync(MetOfficeFileName file, ModelRun run, bool isNewRun, Dictionary<string, short> parameterIds,
+    private async Task<FileMetric> ProcessFileAsync(MetOfficeFileName file, ModelRun run, bool isNewRun,
+        Dictionary<string, (short Id, int LevelCount)> parameters,
         CellRange range, TileScheme scheme, long sizeBytes, SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
     {
-        // Keep reading and encoding in their own method so the raw float slab cannot stay rooted on this async
-        // state machine across the database awaits (review item P9).
-        using var encoded = await Task.Run(() => ReadAndEncodeFile(file, parameterIds, range, scheme), ct);
-        var tileCount = encoded.TileCount;
-        var tileBytes = encoded.TileBytes;
+        var (parameterId, levelCount) = parameters[file.ParameterCode];
         var leadMinutes = checked((short)file.LeadMinutes);
+        var bands = SplitBands(range, scheme, levelCount);
 
-        // Replace this file's tiles and record it in one transaction, bounded by the DB writer cap.
+        if (bands.Count == 1)
+        {
+            // Small enough for one slab (MissionLand and single-level World): read/encode outside dbWriters for full read parallelism.
+            using var encoded = await Task.Run(() => ReadAndEncodeFile(file.Path, parameterId, range, scheme), ct);
+            await dbWriters.WaitAsync(ct);
+            try
+            {
+                dbTime.Start();
+                await using var conn = await dataSource.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                if (!isNewRun)
+                {
+                    await DeleteExistingTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                }
+
+                await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, parameterId, leadMinutes, encoded.Batch, ct);
+                await CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
+                dbTime.Stop();
+            }
+            finally
+            {
+                dbWriters.Release();
+            }
+
+            return new FileMetric(encoded.ReadElapsedMs, encoded.EncodeElapsedMs,
+                (int)dbTime.ElapsedMilliseconds, encoded.TileCount, encoded.TileBytes);
+        }
+
+        // Large multi-level field (e.g. World): stream 128-row bands straight into one COPY so peak RAM stays ~50 MiB/writer.
+        var readMs = 0L;
+        var encodeMs = 0L;
+        var tileCount = 0;
+        var tileBytes = 0L;
         await dbWriters.WaitAsync(ct);
         try
         {
-            dbTime.Start();
-            await using (var conn = await dataSource.OpenConnectionAsync(ct))
+            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var tx = await conn.BeginTransactionAsync(ct);
+            if (!isNewRun)
             {
-                await using var tx = await conn.BeginTransactionAsync(ct);
-
-                // A brand-new run has no existing tiles yet, so skip the per-file DELETE on fresh loads.
-                if (!isNewRun)
-                {
-                    await using var del = new NpgsqlCommand(
-                        "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4", conn, tx);
-                    del.Parameters.AddWithValue(run.ReferenceTime);
-                    del.Parameters.AddWithValue(run.Id);
-                    del.Parameters.AddWithValue(encoded.ParameterId);
-                    del.Parameters.AddWithValue(leadMinutes);
-                    await del.ExecuteNonQueryAsync(ct);
-                }
-
-                await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, encoded.ParameterId, leadMinutes, encoded.Batch, ct);
-
-                // Batch synchronous_commit=off with the ingested_file upsert to save a round-trip.
-                // Safe to skip WAL flush at commit: a file lost in a crash is not marked "ok", so the next run redoes it.
-                await using (var batch = new NpgsqlBatch(conn, tx))
-                {
-                    batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL synchronous_commit = off"));
-                    var upsert = new NpgsqlBatchCommand("""
-                        INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
-                        VALUES ($1, $2, $3, $4, $5, now())
-                        ON CONFLICT (run_id, file_name) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
-                            status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
-                        """);
-                    upsert.Parameters.AddWithValue(run.Id);
-                    upsert.Parameters.AddWithValue(Path.GetFileName(file.Path));
-                    upsert.Parameters.AddWithValue(sizeBytes);
-                    upsert.Parameters.AddWithValue("ok");
-                    upsert.Parameters.AddWithValue(DBNull.Value);
-                    batch.BatchCommands.Add(upsert);
-                    await batch.ExecuteNonQueryAsync(ct);
-                }
-
-                await tx.CommitAsync(ct);
+                dbTime.Start();
+                await DeleteExistingTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                dbTime.Stop();
             }
 
+            using var nc = NetCdfFieldReader.Open(file.Path);
+            await using (var importer = await TileCopyWriter.BeginCopyAsync(conn, "tile", ct))
+            {
+                var sw = new Stopwatch();
+                foreach (var band in bands)
+                {
+                    sw.Restart();
+                    using var slab = nc.ReadSlab(band);
+                    readMs += sw.ElapsedMilliseconds;
+
+                    sw.Restart();
+                    using var batch = TileBuilder.Build(scheme, band, slab);
+                    encodeMs += sw.ElapsedMilliseconds;
+
+                    tileCount += batch.Count;
+                    tileBytes += batch.TotalDataBytes;
+
+                    dbTime.Start();
+                    await TileCopyWriter.WriteBatchAsync(importer, run.ReferenceTime, run.Id, parameterId, leadMinutes, batch, ct);
+                    dbTime.Stop();
+                }
+
+                dbTime.Start();
+                await importer.CompleteAsync(ct);
+                dbTime.Stop();
+            }
+
+            dbTime.Start();
+            await CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
             dbTime.Stop();
         }
         finally
@@ -349,18 +408,55 @@ public sealed partial class Ingester(
             dbWriters.Release();
         }
 
-        return new FileMetric(encoded.ReadElapsedMs, encoded.EncodeElapsedMs,
-            (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);
+        return new FileMetric((int)readMs, (int)encodeMs, (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);
+    }
+
+    private static async Task DeleteExistingTilesAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, DateTime referenceTime, int runId, short parameterId, short leadMinutes, CancellationToken ct)
+    {
+        await using var del = new NpgsqlCommand(
+            "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4", conn, tx);
+        del.Parameters.AddWithValue(referenceTime);
+        del.Parameters.AddWithValue(runId);
+        del.Parameters.AddWithValue(parameterId);
+        del.Parameters.AddWithValue(leadMinutes);
+        await del.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async Task CompleteFileTxAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, int runId, string fileName, long sizeBytes, CancellationToken ct)
+    {
+        // Batch synchronous_commit=off with the ingested_file upsert to save a round-trip.
+        // Safe to skip WAL flush at commit: a file lost in a crash is not marked "ok", so the next run redoes it.
+        await using (var batch = new NpgsqlBatch(conn, tx))
+        {
+            batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL synchronous_commit = off"));
+            var upsert = new NpgsqlBatchCommand("""
+                INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
+                VALUES ($1, $2, $3, $4, $5, now())
+                ON CONFLICT (run_id, file_name) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
+                    status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
+                """);
+            upsert.Parameters.AddWithValue(runId);
+            upsert.Parameters.AddWithValue(fileName);
+            upsert.Parameters.AddWithValue(sizeBytes);
+            upsert.Parameters.AddWithValue("ok");
+            upsert.Parameters.AddWithValue(DBNull.Value);
+            batch.BatchCommands.Add(upsert);
+            await batch.ExecuteNonQueryAsync(ct);
+        }
+
+        await tx.CommitAsync(ct);
     }
 
     internal static EncodedFile ReadAndEncodeFile(
-        MetOfficeFileName file,
-        IReadOnlyDictionary<string, short> parameterIds,
+        string path,
+        short parameterId,
         CellRange range,
         TileScheme scheme)
     {
         var read = Stopwatch.StartNew();
-        using var slab = NetCdfFieldReader.ReadSlab(file.Path, range);
+        using var slab = NetCdfFieldReader.ReadSlab(path, range);
         read.Stop();
 
         var encode = Stopwatch.StartNew();
@@ -368,7 +464,7 @@ public sealed partial class Ingester(
         encode.Stop();
 
         return new EncodedFile(
-            parameterIds[file.ParameterCode],
+            parameterId,
             batch,
             (int)read.ElapsedMilliseconds,
             (int)encode.ElapsedMilliseconds);

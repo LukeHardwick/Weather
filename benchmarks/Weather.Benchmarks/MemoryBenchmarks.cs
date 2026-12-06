@@ -91,7 +91,7 @@ internal static class BlockMemoryProfile
         TileScheme scheme,
         CancellationToken ct)
     {
-        using var encoded = await Task.Run(() => Ingester.ReadAndEncodeFile(file, paramIds, range, scheme), ct);
+        using var encoded = await Task.Run(() => Ingester.ReadAndEncodeFile(file.Path, paramIds[file.ParameterCode], range, scheme), ct);
         await Task.Delay(SimulatedDbWriteMs, ct);
         return encoded.TileCount;
     }

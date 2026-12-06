@@ -105,4 +105,29 @@ public class IngestPlanningTests
     {
         Assert.True(new IngestOptions().FreezeAfterLoad);
     }
+
+    [Fact]
+    public void SplitBands_KeepsSmallCoveragesSingleBand_AndSplitsWorldPressureInto128RowBands()
+    {
+        var scheme = TileScheme.Default; // 32x32
+        var missionLand = new CellRange(1120, 1439, 800, 1055); // 320x256
+        var world = new CellRange(0, 1919, 0, 2559); // 1920x2560
+
+        Assert.Single(Ingester.SplitBands(missionLand, scheme, levelCount: 37));
+        Assert.Single(Ingester.SplitBands(world, scheme, levelCount: 1));
+
+        var worldPressure = Ingester.SplitBands(world, scheme, levelCount: 37);
+        Assert.Equal(15, worldPressure.Count); // 1920 / 128 = 15 exact bands
+        Assert.All(worldPressure, b =>
+        {
+            Assert.Equal(128, b.Rows);
+            Assert.Equal(2560, b.Cols);
+        });
+        Assert.Equal(0, worldPressure[0].I0);
+        Assert.Equal(1919, worldPressure[^1].I1);
+        for (var i = 1; i < worldPressure.Count; i++)
+        {
+            Assert.Equal(worldPressure[i - 1].I1 + 1, worldPressure[i].I0);
+        }
+    }
 }

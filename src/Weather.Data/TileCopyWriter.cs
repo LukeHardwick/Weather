@@ -18,8 +18,24 @@ public static class TileCopyWriter
         TileBatch batch,
         CancellationToken ct = default)
     {
-        await using var importer = await conn.BeginBinaryImportAsync(
+        await using var importer = await BeginCopyAsync(conn, table, ct);
+        await WriteBatchAsync(importer, referenceTime, runId, parameterId, leadMinutes, batch, ct);
+        return await importer.CompleteAsync(ct);
+    }
+
+    public static Task<NpgsqlBinaryImporter> BeginCopyAsync(NpgsqlConnection conn, string table, CancellationToken ct = default) =>
+        conn.BeginBinaryImportAsync(
             $"COPY {table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+
+    public static async Task WriteBatchAsync(
+        NpgsqlBinaryImporter importer,
+        DateTime referenceTime,
+        int runId,
+        short parameterId,
+        short leadMinutes,
+        TileBatch batch,
+        CancellationToken ct = default)
+    {
         var tiles = batch.Tiles;
         for (var i = 0; i < tiles.Count; i++)
         {
@@ -34,7 +50,5 @@ public static class TileCopyWriter
             await importer.WriteAsync(checked((short)t.LevelCount), NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.Data, NpgsqlDbType.Bytea, ct);
         }
-
-        return await importer.CompleteAsync(ct);
     }
 }

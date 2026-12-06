@@ -95,7 +95,11 @@ public static class NetCdfFieldReader
         "latitude_longitude", "flag"
     ];
 
-    public static FieldInfo ReadInfo(string path) => WithMappedFile(path, ReadInfo);
+    public static FieldInfo ReadInfo(string path)
+    {
+        using var file = Open(path);
+        return file.Info;
+    }
 
     internal static FieldInfo ReadInfo(NativeFile file)
     {
@@ -130,30 +134,48 @@ public static class NetCdfFieldReader
             (int)dims[^1]);
     }
 
-    /// <summary>Reads the given rows/columns (all levels) of the main variable.</summary>
-    public static FieldSlab ReadSlab(string path, CellRange range) => WithMappedFile(path, file => ReadSlab(file, range));
-
-    private static T WithMappedFile<T>(string path, Func<NativeFile, T> read)
+    /// <summary>Opens a Met Office NetCDF-4 file memory-mapped for reading one or more bands.</summary>
+    public static NetCdfFile Open(string path)
     {
         if (new FileInfo(path).Length == 0)
         {
             throw new InvalidDataException($"File '{path}' is empty.");
         }
 
-        using var mmf = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
-        using var accessor = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
-        using var file = H5File.Open(accessor);
-        return read(file);
+        MemoryMappedFile? mmf = null;
+        MemoryMappedViewAccessor? accessor = null;
+        NativeFile? file = null;
+        try
+        {
+            mmf = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+            accessor = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+            file = H5File.Open(accessor);
+            var info = ReadInfo(file);
+            return new NetCdfFile(mmf, accessor, file, info);
+        }
+        catch
+        {
+            file?.Dispose();
+            accessor?.Dispose();
+            mmf?.Dispose();
+            throw;
+        }
     }
 
-    private static FieldSlab ReadSlab(NativeFile file, CellRange range)
+    /// <summary>Reads the given rows/columns (all levels) of the main variable.</summary>
+    public static FieldSlab ReadSlab(string path, CellRange range)
+    {
+        using var file = Open(path);
+        return file.ReadSlab(range);
+    }
+
+    internal static FieldSlab ReadSlab(NativeFile file, FieldInfo info, CellRange range)
     {
         if (range.I0 < 0 || range.J0 < 0 || range.Rows <= 0 || range.Cols <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(range), "Cell range must have non-negative origin and positive dimensions.");
         }
 
-        var info = ReadInfo(file);
         var dataset = (NativeDataset)file.Dataset(info.VariableName);
         var nLevels = Math.Max(1, info.Levels.Length);
         var cells = checked(range.Rows * range.Cols);
@@ -202,4 +224,31 @@ public static class NetCdfFieldReader
 
     private static string? StringAttr(IH5Object obj, string name) =>
         obj.AttributeExists(name) ? obj.Attribute(name).Read<string>() : null;
+}
+
+/// <summary>An open memory-mapped Met Office NetCDF-4 file that can read multiple cell-range bands without reopening.</summary>
+public sealed class NetCdfFile : IDisposable
+{
+    private readonly MemoryMappedFile _mmf;
+    private readonly MemoryMappedViewAccessor _accessor;
+    private readonly NativeFile _file;
+
+    internal NetCdfFile(MemoryMappedFile mmf, MemoryMappedViewAccessor accessor, NativeFile file, FieldInfo info)
+    {
+        _mmf = mmf;
+        _accessor = accessor;
+        _file = file;
+        Info = info;
+    }
+
+    public FieldInfo Info { get; }
+
+    public FieldSlab ReadSlab(CellRange range) => NetCdfFieldReader.ReadSlab(_file, Info, range);
+
+    public void Dispose()
+    {
+        _file.Dispose();
+        _accessor.Dispose();
+        _mmf.Dispose();
+    }
 }
