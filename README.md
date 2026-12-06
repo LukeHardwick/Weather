@@ -55,6 +55,7 @@ scripts/timed-ingest.sh <label> <runs>   # empties the tile tables, CHECKPOINT, 
 ```
 
 `ingest` options: `--coverage MissionLand|World`, `--concurrency N` (default: one per processor),
+`--db-writers N` (default: `min(4, concurrency)`),
 `--max-lead 24`, `--params a b c` (default: all), `--freeze true|false` (default: `true`, runs `VACUUM (FREEZE, ANALYZE)`
 on the day's partition right after a completed load and reports `FreezeMs` separately from `WallSeconds`). Each run writes
 `ingest-summary-<time>.json` into the input folder.

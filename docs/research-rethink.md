@@ -326,9 +326,9 @@ Each area request decompresses about 61 MB of 37-level tiles to return 63k value
 
 ## 9. Recommended next steps (in order)
 
-1. **Mmap file reads (idea 9):** about 6 lines. Confirm with `scripts/timed-ingest.sh` and `verify` on a quiet machine.
-2. **Store source wind speed and direction (idea 1):** **Done.** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; `tile_20261202` shrank from 1,010 MB to **756 MB (−25.1%)**, wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
-3. **Writer cap (idea 4):** sweep the writer count.
+1. **Mmap file reads (idea 9):** **Done.** Switched `NetCdfFieldReader` to `MemoryMappedFile` + `H5File.Open(MemoryMappedViewAccessor)`. Client `sys` CPU dropped **−70%** (20.4 s → 6.1 s), total client CPU dropped **−37%** (41.0 s → 26.0 s), peak RSS stayed flat (1.06–1.28 GB), and `verify` matched 60/60 files bit-for-bit.
+2. **Store source wind speed and direction (idea 1):** **Done.** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; `tile_20261202` shrank from 1,010 MB to **753–756 MB (−25.1%)**, wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
+3. **Writer cap (idea 4):** **Done.** Added `Ingest:DbWriters` / `--db-writers` and swept 1 / 2 / 4 / 8 writers (with mmap): `writers=4` hit **9.87–10.08 s** wall time (db sum 32–33 s vs 72–89 s at 10 writers); `writers=2` hit **10.12–10.42 s** with the lowest client CPU (24.5 s) and db sum (17 s). Default set to `min(4, concurrency)`.
 4. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
 5. **Harness:** aircraft trajectory pattern plus a tile-cache backend (§7.6). This leads into the shared reader library (idea 10).
 6. **Overnight World load** to replace the scaled estimates.

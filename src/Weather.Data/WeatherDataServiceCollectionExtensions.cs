@@ -18,7 +18,7 @@ public static class WeatherDataServiceCollectionExtensions
         var connectionString = WeatherConfiguration.WithDefaultCommandTimeout(
             WeatherConfiguration.GetConnectionString(configuration));
         services.AddNpgsqlDataSource(connectionString);
-        services.AddDbContextFactory<WeatherDbContext>((sp, options) =>
+        services.AddPooledDbContextFactory<WeatherDbContext>((sp, options) =>
             WeatherDbContext.Configure(options, sp.GetRequiredService<NpgsqlDataSource>()));
         return services;
     }

@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 using Weather.Data;
 using Weather.Ingest;
 
-// Weather.Ingest ingest <input-dir> [--coverage MissionLand] [--concurrency N] [--max-lead H] [--params a b c] [--freeze true|false]
+// Weather.Ingest ingest <input-dir> [--coverage MissionLand] [--concurrency N] [--db-writers N] [--max-lead H] [--params a b c] [--freeze true|false]
 // Weather.Ingest verify <input-dir> [--coverage MissionLand] [--files 40] [--max-lead H] [--params a b c]
 // Settings come from appsettings.json, then user secrets (Development), environment variables and the options above.
 
@@ -17,15 +17,16 @@ inputDir.AcceptExistingOnly();
 
 var coverage = new Option<string?>("--coverage") { Description = "Coverage name from the coverage table, e.g. MissionLand or World." };
 var concurrency = new Option<int?>("--concurrency") { Description = "Files decoded at the same time (default: one per processor)." };
+var dbWriters = new Option<int?>("--db-writers") { Description = "Concurrent PostgreSQL writers (default: min(4, concurrency))." };
 var maxLead = new Option<int?>("--max-lead") { Description = "Ignore files with a longer lead time, in hours." };
 var parameters = new Option<string[]>("--params") { Description = "Parameter codes to load (default: all).", AllowMultipleArgumentsPerToken = true };
 var freeze = new Option<bool?>("--freeze") { Description = "Run VACUUM (FREEZE, ANALYZE) on the day's tile partition right after load (default: true)." };
 var sampleFiles = new Option<int>("--files") { Description = "Number of files to check.", DefaultValueFactory = _ => 40 };
 
-var ingest = new Command("ingest", "Load local NetCDF files into PostgreSQL.") { inputDir, coverage, concurrency, maxLead, parameters, freeze };
+var ingest = new Command("ingest", "Load local NetCDF files into PostgreSQL.") { inputDir, coverage, concurrency, dbWriters, maxLead, parameters, freeze };
 ingest.SetAction(async (result, ct) =>
 {
-    using var host = BuildHost(BuildOverrides(result, coverage, concurrency, maxLead, parameters, freeze));
+    using var host = BuildHost(BuildOverrides(result, coverage, concurrency, dbWriters, maxLead, parameters, freeze));
     await host.StartAsync(ct); // validates options
     var dir = result.GetValue(inputDir)!.FullName;
     var summaries = await host.Services.GetRequiredService<Ingester>().RunAsync(dir, ct);
@@ -38,7 +39,7 @@ ingest.SetAction(async (result, ct) =>
 var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, coverage, sampleFiles, maxLead, parameters };
 verify.SetAction(async (result, ct) =>
 {
-    using var host = BuildHost(BuildOverrides(result, coverage, null, maxLead, parameters, null));
+    using var host = BuildHost(BuildOverrides(result, coverage, null, null, maxLead, parameters, null));
     await host.StartAsync(ct);
     var ok = await host.Services.GetRequiredService<Verifier>().RunAsync(result.GetValue(inputDir)!.FullName, result.GetValue(sampleFiles), ct);
     await host.StopAsync(ct);
@@ -51,6 +52,7 @@ static Dictionary<string, string?> BuildOverrides(
     ParseResult result,
     Option<string?> coverage,
     Option<int?>? concurrency,
+    Option<int?>? dbWriters,
     Option<int?> maxLead,
     Option<string[]> parameters,
     Option<bool?>? freeze)
@@ -59,6 +61,7 @@ static Dictionary<string, string?> BuildOverrides(
     {
         [$"{IngestOptions.Section}:{nameof(IngestOptions.Coverage)}"] = result.GetValue(coverage),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.Concurrency)}"] = concurrency is null ? null : result.GetValue(concurrency)?.ToString(CultureInfo.InvariantCulture),
+        [$"{IngestOptions.Section}:{nameof(IngestOptions.DbWriters)}"] = dbWriters is null ? null : result.GetValue(dbWriters)?.ToString(CultureInfo.InvariantCulture),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.MaxLeadHours)}"] = result.GetValue(maxLead)?.ToString(CultureInfo.InvariantCulture),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.FreezeAfterLoad)}"] = freeze is null ? null : result.GetValue(freeze)?.ToString(),
     };

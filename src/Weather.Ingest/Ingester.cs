@@ -169,8 +169,9 @@ public sealed partial class Ingester(
         var parameterIds = await RegisterParametersAsync(db, dataset.Id, work, ct);
 
         // Up to `concurrency` blocks at once; file reads across all blocks are capped at `concurrency` too,
-        // so one block's encode and COPY overlap other blocks' reads.
+        // and database writes are capped at `EffectiveDbWriters` (review item P8) to avoid PostgreSQL writer contention.
         using var reads = new SemaphoreSlim(concurrency);
+        using var dbWriters = new SemaphoreSlim(_options.EffectiveDbWriters);
         var metrics = new ConcurrentBag<BlockMetric>();
         var completed = 0;
         var failures = 0;
@@ -179,7 +180,7 @@ public sealed partial class Ingester(
             var dbTime = new Stopwatch();
             try
             {
-                var m = await ProcessBlockAsync(item, run, parameterIds, range, scheme, sizes, reads, dbTime, token);
+                var m = await ProcessBlockAsync(item, run, parameterIds, range, scheme, sizes, reads, dbWriters, dbTime, token);
                 metrics.Add(m);
                 var blockDone = Interlocked.Increment(ref completed);
                 LogBlockDone(blockDone, work.Count, item.ParameterCode, item.Block, m.Files, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
@@ -351,7 +352,7 @@ public sealed partial class Ingester(
     }
 
     private async Task<BlockMetric> ProcessBlockAsync(WorkItem item, ModelRun run, Dictionary<string, short> parameterIds,
-        CellRange range, TileScheme scheme, Dictionary<string, long> sizes, SemaphoreSlim reads, Stopwatch dbTime, CancellationToken ct)
+        CellRange range, TileScheme scheme, Dictionary<string, long> sizes, SemaphoreSlim reads, SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
     {
         // Keep reading and encoding in their own method so raw float slabs cannot stay rooted on this async
         // state machine across the database awaits (review item P9).
@@ -359,38 +360,46 @@ public sealed partial class Ingester(
         var tileCount = encoded.TileCount;
         var tileBytes = encoded.TileBytes;
 
-        // Replace this block's tiles and record its files in one transaction.
-        dbTime.Start();
-        await using (var conn = await dataSource.OpenConnectionAsync(ct))
+        // Replace this block's tiles and record its files in one transaction, bounded by the DB writer cap.
+        await dbWriters.WaitAsync(ct);
+        try
         {
-            await using var tx = await conn.BeginTransactionAsync(ct);
-
-            // Safe to skip the WAL flush at commit: a block lost in a crash is not marked "ok", so the next run redoes it.
-            await using (var noSync = new NpgsqlCommand("SET LOCAL synchronous_commit = off", conn, tx))
+            dbTime.Start();
+            await using (var conn = await dataSource.OpenConnectionAsync(ct))
             {
-                await noSync.ExecuteNonQueryAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+
+                // Safe to skip the WAL flush at commit: a block lost in a crash is not marked "ok", so the next run redoes it.
+                await using (var noSync = new NpgsqlCommand("SET LOCAL synchronous_commit = off", conn, tx))
+                {
+                    await noSync.ExecuteNonQueryAsync(ct);
+                }
+
+                await using (var del = new NpgsqlCommand(
+                    "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND block = $3 AND parameter_id = $4", conn, tx))
+                {
+                    del.Parameters.AddWithValue(run.ReferenceTime);
+                    del.Parameters.AddWithValue(run.Id);
+                    del.Parameters.AddWithValue((short)item.Block);
+                    del.Parameters.AddWithValue(encoded.ParameterId);
+                    await del.ExecuteNonQueryAsync(ct);
+                }
+
+                await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, (short)item.Block, [(encoded.ParameterId, encoded.Batch)], ct);
+                foreach (var f in item.Leads)
+                {
+                    await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, ct);
+                }
+
+                await tx.CommitAsync(ct);
             }
 
-            await using (var del = new NpgsqlCommand(
-                "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND block = $3 AND parameter_id = $4", conn, tx))
-            {
-                del.Parameters.AddWithValue(run.ReferenceTime);
-                del.Parameters.AddWithValue(run.Id);
-                del.Parameters.AddWithValue((short)item.Block);
-                del.Parameters.AddWithValue(encoded.ParameterId);
-                await del.ExecuteNonQueryAsync(ct);
-            }
-
-            await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, (short)item.Block, [(encoded.ParameterId, encoded.Batch)], ct);
-            foreach (var f in item.Leads)
-            {
-                await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, ct);
-            }
-
-            await tx.CommitAsync(ct);
+            dbTime.Stop();
         }
-
-        dbTime.Stop();
+        finally
+        {
+            dbWriters.Release();
+        }
 
         return new BlockMetric(item.Leads.Count, encoded.ReadElapsedMs, encoded.EncodeElapsedMs,
             (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);

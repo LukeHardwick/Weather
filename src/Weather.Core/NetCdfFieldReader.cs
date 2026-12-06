@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.IO.MemoryMappedFiles;
 using PureHDF;
 using PureHDF.Selections;
 using PureHDF.VOL.Native;
@@ -94,11 +95,7 @@ public static class NetCdfFieldReader
         "latitude_longitude", "flag"
     ];
 
-    public static FieldInfo ReadInfo(string path)
-    {
-        using var file = H5File.OpenRead(path);
-        return ReadInfo(file);
-    }
+    public static FieldInfo ReadInfo(string path) => WithMappedFile(path, ReadInfo);
 
     internal static FieldInfo ReadInfo(NativeFile file)
     {
@@ -134,10 +131,19 @@ public static class NetCdfFieldReader
     }
 
     /// <summary>Reads the given rows/columns (all levels) of the main variable.</summary>
-    public static FieldSlab ReadSlab(string path, CellRange range)
+    public static FieldSlab ReadSlab(string path, CellRange range) => WithMappedFile(path, file => ReadSlab(file, range));
+
+    private static T WithMappedFile<T>(string path, Func<NativeFile, T> read)
     {
-        using var file = H5File.OpenRead(path);
-        return ReadSlab(file, range);
+        if (new FileInfo(path).Length == 0)
+        {
+            throw new InvalidDataException($"File '{path}' is empty.");
+        }
+
+        using var mmf = MemoryMappedFile.CreateFromFile(path, FileMode.Open, null, 0, MemoryMappedFileAccess.Read);
+        using var accessor = mmf.CreateViewAccessor(0, 0, MemoryMappedFileAccess.Read);
+        using var file = H5File.Open(accessor);
+        return read(file);
     }
 
     private static FieldSlab ReadSlab(NativeFile file, CellRange range)
