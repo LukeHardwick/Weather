@@ -1,6 +1,9 @@
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Engines;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Design;
+using Npgsql;
+using NpgsqlTypes;
 using Weather.Core;
 using Weather.Data;
 
@@ -25,6 +28,7 @@ public class InsertTilesBenchmarks
     [GlobalSetup]
     public void Setup()
     {
+        BenchData.EnsureTables();
         var code = Kind == "pressure" ? "temperature_on_pressure_levels" : "temperature_at_screen_level";
         _rows = BenchData.LoadTiles(code);
     }
@@ -35,7 +39,7 @@ public class InsertTilesBenchmarks
     [Benchmark(Baseline = true)]
     public async Task EfCore_AddRange_SaveChanges()
     {
-        await using var db = BenchServices.CreateDbContext();
+        await using var db = BenchData.CreateBenchDbContext();
         db.BenchTiles.AddRange(_rows.Select(BenchData.Clone));
         await db.SaveChangesAsync();
     }
@@ -44,7 +48,7 @@ public class InsertTilesBenchmarks
     public async Task Npgsql_BinaryCopy()
     {
         await using var conn = await BenchServices.DataSource.OpenConnectionAsync();
-        await TileCopyWriter.CopyAsync(conn, "bench_tile", _rows);
+        await BenchData.CopyTilesAsync(conn, "bench_tile", _rows);
     }
 }
 
@@ -62,7 +66,11 @@ public class InsertValuesBenchmarks
     public int Rows { get; set; }
 
     [GlobalSetup]
-    public void Setup() => _rows = BenchData.LoadValues("temperature_at_screen_level", Rows);
+    public void Setup()
+    {
+        BenchData.EnsureTables();
+        _rows = BenchData.LoadValues("temperature_at_screen_level", Rows);
+    }
 
     [IterationSetup]
     public void Truncate() => BenchData.Execute("TRUNCATE bench_value RESTART IDENTITY");
@@ -70,7 +78,7 @@ public class InsertValuesBenchmarks
     [Benchmark(Baseline = true)]
     public async Task EfCore_AddRange_SaveChanges()
     {
-        await using var db = BenchServices.CreateDbContext();
+        await using var db = BenchData.CreateBenchDbContext();
         db.BenchValues.AddRange(_rows.Select(v => new BenchValue
         {
             RunId = v.RunId,
@@ -87,12 +95,121 @@ public class InsertValuesBenchmarks
     public async Task Npgsql_BinaryCopy()
     {
         await using var conn = await BenchServices.DataSource.OpenConnectionAsync();
-        await TileCopyWriter.CopyValuesAsync(conn, _rows);
+        await BenchData.CopyValuesAsync(conn, _rows);
+    }
+}
+
+public sealed class BenchTile
+{
+    public DateTime ReferenceTime { get; set; }
+    public int RunId { get; set; }
+    public short ParameterId { get; set; }
+    public short Block { get; set; }
+    public short TileY { get; set; }
+    public short TileX { get; set; }
+    public int[] LeadMinutes { get; set; } = [];
+    public short LevelCount { get; set; }
+    public byte[] Data { get; set; } = [];
+}
+
+public sealed class BenchValue
+{
+    public long Id { get; set; }
+    public int RunId { get; set; }
+    public short ParameterId { get; set; }
+    public short LeadHour { get; set; }
+    public short LatitudeIndex { get; set; }
+    public short LongitudeIndex { get; set; }
+    public float Value { get; set; }
+}
+
+public sealed class BenchDbContext(DbContextOptions<BenchDbContext> options) : DbContext(options)
+{
+    public DbSet<BenchTile> BenchTiles => Set<BenchTile>();
+    public DbSet<BenchValue> BenchValues => Set<BenchValue>();
+
+    public static DbContextOptionsBuilder Configure(DbContextOptionsBuilder options, NpgsqlDataSource dataSource) =>
+        options.UseNpgsql(dataSource, npgsql => npgsql.MigrationsHistoryTable("__EFBenchMigrationsHistory"))
+            .UseSnakeCaseNamingConvention();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<BenchTile>(e =>
+        {
+            e.ToTable("bench_tile");
+            e.HasKey(x => new { x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX, x.ReferenceTime });
+        });
+        modelBuilder.Entity<BenchValue>(e =>
+        {
+            e.ToTable("bench_value");
+            e.HasIndex(x => new { x.RunId, x.ParameterId, x.LeadHour, x.LatitudeIndex, x.LongitudeIndex }).IsUnique();
+        });
+    }
+}
+
+public sealed class BenchDesignTimeFactory : IDesignTimeDbContextFactory<BenchDbContext>
+{
+    public BenchDbContext CreateDbContext(string[] args)
+    {
+        var dataSource = NpgsqlDataSource.Create(WeatherConfiguration.GetConnectionString(WeatherConfiguration.ForTools()));
+        var options = new DbContextOptionsBuilder<BenchDbContext>();
+        BenchDbContext.Configure(options, dataSource);
+        return new BenchDbContext(options.Options);
     }
 }
 
 internal static class BenchData
 {
+    public static BenchDbContext CreateBenchDbContext()
+    {
+        var options = new DbContextOptionsBuilder<BenchDbContext>();
+        BenchDbContext.Configure(options, BenchServices.DataSource);
+        return new BenchDbContext(options.Options);
+    }
+
+    public static void EnsureTables()
+    {
+        using var db = CreateBenchDbContext();
+        db.Database.Migrate();
+    }
+
+    public static async Task<ulong> CopyTilesAsync(NpgsqlConnection conn, string table, IEnumerable<BenchTile> rows, CancellationToken ct = default)
+    {
+        await using var importer = await conn.BeginBinaryImportAsync(
+            $"COPY {table} (reference_time, run_id, parameter_id, block, tile_y, tile_x, lead_minutes, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+        foreach (var t in rows)
+        {
+            await importer.StartRowAsync(ct);
+            await importer.WriteAsync(t.ReferenceTime, NpgsqlDbType.TimestampTz, ct);
+            await importer.WriteAsync(t.RunId, NpgsqlDbType.Integer, ct);
+            await importer.WriteAsync(t.ParameterId, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.Block, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.TileY, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.TileX, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Array | NpgsqlDbType.Integer, ct);
+            await importer.WriteAsync(t.LevelCount, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.Data, NpgsqlDbType.Bytea, ct);
+        }
+        return await importer.CompleteAsync(ct);
+    }
+
+    public static async Task<ulong> CopyValuesAsync(NpgsqlConnection conn, IEnumerable<BenchValue> rows, CancellationToken ct = default)
+    {
+        await using var importer = await conn.BeginBinaryImportAsync(
+            "COPY bench_value (run_id, parameter_id, lead_hour, latitude_index, longitude_index, value) FROM STDIN (FORMAT BINARY)", ct);
+        foreach (var v in rows)
+        {
+            await importer.StartRowAsync(ct);
+            await importer.WriteAsync(v.RunId, NpgsqlDbType.Integer, ct);
+            await importer.WriteAsync(v.ParameterId, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.LeadHour, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.LatitudeIndex, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.LongitudeIndex, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.Value, NpgsqlDbType.Real, ct);
+        }
+        return await importer.CompleteAsync(ct);
+    }
+
     public static void Execute(string sql)
     {
         using var cmd = BenchServices.DataSource.CreateCommand(sql);

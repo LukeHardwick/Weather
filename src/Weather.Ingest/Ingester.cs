@@ -386,7 +386,7 @@ public sealed partial class Ingester(
                     await del.ExecuteNonQueryAsync(ct);
                 }
 
-                await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, (short)item.Block, [(encoded.ParameterId, encoded.Batch)], ct);
+                await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, encoded.ParameterId, (short)item.Block, encoded.Batch, ct);
                 foreach (var f in item.Leads)
                 {
                     await UpsertFileAsync(conn, tx, run.Id, Path.GetFileName(f.Path), sizes[f.Path], "ok", null, ct);

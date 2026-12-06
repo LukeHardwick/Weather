@@ -12,7 +12,7 @@ using Weather.Data;
 namespace Weather.Data.Migrations
 {
     [DbContext(typeof(WeatherDbContext))]
-    [Migration("20261206094643_Initial")]
+    [Migration("20261206101857_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -24,95 +24,6 @@ namespace Weather.Data.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
-
-            modelBuilder.Entity("Weather.Data.BenchTile", b =>
-                {
-                    b.Property<int>("RunId")
-                        .HasColumnType("integer")
-                        .HasColumnName("run_id");
-
-                    b.Property<short>("ParameterId")
-                        .HasColumnType("smallint")
-                        .HasColumnName("parameter_id");
-
-                    b.Property<short>("Block")
-                        .HasColumnType("smallint")
-                        .HasColumnName("block");
-
-                    b.Property<short>("TileY")
-                        .HasColumnType("smallint")
-                        .HasColumnName("tile_y");
-
-                    b.Property<short>("TileX")
-                        .HasColumnType("smallint")
-                        .HasColumnName("tile_x");
-
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
-
-                    b.Property<byte[]>("Data")
-                        .IsRequired()
-                        .HasColumnType("bytea")
-                        .HasColumnName("data");
-
-                    b.PrimitiveCollection<int[]>("LeadMinutes")
-                        .IsRequired()
-                        .HasColumnType("integer[]")
-                        .HasColumnName("lead_minutes");
-
-                    b.Property<short>("LevelCount")
-                        .HasColumnType("smallint")
-                        .HasColumnName("level_count");
-
-                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
-                        .HasName("pk_bench_tile");
-
-                    b.ToTable("bench_tile", (string)null);
-                });
-
-            modelBuilder.Entity("Weather.Data.BenchValue", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("bigint")
-                        .HasColumnName("id");
-
-                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
-
-                    b.Property<short>("LatitudeIndex")
-                        .HasColumnType("smallint")
-                        .HasColumnName("latitude_index");
-
-                    b.Property<short>("LeadHour")
-                        .HasColumnType("smallint")
-                        .HasColumnName("lead_hour");
-
-                    b.Property<short>("LongitudeIndex")
-                        .HasColumnType("smallint")
-                        .HasColumnName("longitude_index");
-
-                    b.Property<short>("ParameterId")
-                        .HasColumnType("smallint")
-                        .HasColumnName("parameter_id");
-
-                    b.Property<int>("RunId")
-                        .HasColumnType("integer")
-                        .HasColumnName("run_id");
-
-                    b.Property<float>("Value")
-                        .HasColumnType("real")
-                        .HasColumnName("value");
-
-                    b.HasKey("Id")
-                        .HasName("pk_bench_value");
-
-                    b.HasIndex("RunId", "ParameterId", "LeadHour", "LatitudeIndex", "LongitudeIndex")
-                        .IsUnique()
-                        .HasDatabaseName("ix_bench_value_run_id_parameter_id_lead_hour_latitude_index_lo");
-
-                    b.ToTable("bench_value", (string)null);
-                });
 
             modelBuilder.Entity("Weather.Data.Coverage", b =>
                 {

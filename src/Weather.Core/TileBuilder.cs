@@ -96,20 +96,9 @@ public static class TileBuilder
     /// <param name="leadMinutes">Lead time, in minutes, of each entry in <paramref name="leads"/>.</param>
     /// <param name="leads">One <see cref="FieldSlab"/> per lead time.</param>
     public static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<FieldSlab> leads) =>
-        BuildCore(scheme, range, leadMinutes, new FieldSlabLeads(leads), DefaultMaxSlabBytes);
+        Build(scheme, range, leadMinutes, leads, DefaultMaxSlabBytes);
 
-    /// <param name="scheme">Tile size and time-block length.</param>
-    /// <param name="range">The crop, aligned to whole tiles.</param>
-    /// <param name="leadMinutes">Lead time, in minutes, of each entry in <paramref name="leads"/>.</param>
-    /// <param name="leads">One entry per lead time: Values[level][row * cols + col].</param>
-    public static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<float[][]> leads) =>
-        BuildCore(scheme, range, leadMinutes, new JaggedArrayLeads(leads), DefaultMaxSlabBytes);
-
-    internal static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<float[][]> leads, int maxSlabBytes) =>
-        BuildCore(scheme, range, leadMinutes, new JaggedArrayLeads(leads), maxSlabBytes);
-
-    private static TileBatch BuildCore<TLeads>(TileScheme scheme, CellRange range, int[] leadMinutes, TLeads leads, int maxSlabBytes)
-        where TLeads : struct, ILeadLevels
+    internal static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<FieldSlab> leads, int maxSlabBytes)
     {
         TileData.EnsureLittleEndian();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSlabBytes);
@@ -125,7 +114,7 @@ public static class TileBuilder
             throw new ArgumentOutOfRangeException(nameof(range), "Cell range must not have negative dimensions.");
         }
 
-        var nLeads = leads.LeadCount;
+        var nLeads = leads.Count;
         if (leadMinutes.Length != nLeads)
         {
             throw new ArgumentException($"Expected {nLeads} lead minute entries, got {leadMinutes.Length}.", nameof(leadMinutes));
@@ -143,7 +132,7 @@ public static class TileBuilder
             throw new ArgumentException("Cell range must be non-negative and aligned to whole tiles.", nameof(range));
         }
 
-        var nLevels = leads.GetLevelCount(0);
+        var nLevels = leads[0].LevelCount;
         if (nLevels == 0)
         {
             return new TileBatch([], []);
@@ -152,7 +141,7 @@ public static class TileBuilder
         var expectedCells = checked(range.Rows * range.Cols);
         for (var l = 0; l < nLeads; l++)
         {
-            var leadLevels = leads.GetLevelCount(l);
+            var leadLevels = leads[l].LevelCount;
             if (leadLevels != nLevels)
             {
                 throw new ArgumentException($"Lead {l} has {leadLevels} levels, expected {nLevels}.", nameof(leads));
@@ -160,7 +149,7 @@ public static class TileBuilder
 
             for (var k = 0; k < nLevels; k++)
             {
-                var levelLen = leads.GetLevel(l, k).Length;
+                var levelLen = leads[l].LevelSpan(k).Length;
                 if (levelLen != expectedCells)
                 {
                     throw new ArgumentException($"Lead {l} level {k} has {levelLen} cells, expected {expectedCells}.", nameof(leads));
@@ -204,7 +193,7 @@ public static class TileBuilder
                     {
                         for (var k = 0; k < nLevels; k++)
                         {
-                            var level = leads.GetLevel(l, k);
+                            var level = leads[l].LevelSpan(k);
                             for (var y = 0; y < tny; y++)
                             {
                                 level.Slice((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
@@ -232,27 +221,6 @@ public static class TileBuilder
 
             throw;
         }
-    }
-
-    private interface ILeadLevels
-    {
-        int LeadCount { get; }
-        int GetLevelCount(int lead);
-        ReadOnlySpan<float> GetLevel(int lead, int level);
-    }
-
-    private readonly struct FieldSlabLeads(IReadOnlyList<FieldSlab> leads) : ILeadLevels
-    {
-        public int LeadCount => leads.Count;
-        public int GetLevelCount(int lead) => leads[lead].LevelCount;
-        public ReadOnlySpan<float> GetLevel(int lead, int level) => leads[lead].LevelSpan(level);
-    }
-
-    private readonly struct JaggedArrayLeads(IReadOnlyList<float[][]> leads) : ILeadLevels
-    {
-        public int LeadCount => leads.Count;
-        public int GetLevelCount(int lead) => leads[lead].Length;
-        public ReadOnlySpan<float> GetLevel(int lead, int level) => leads[lead][level];
     }
 }
 

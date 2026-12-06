@@ -4,7 +4,6 @@ using BenchmarkDotNet.Engines;
 using Npgsql;
 using NpgsqlTypes;
 using Weather.Core;
-using Weather.Data;
 
 namespace Weather.Benchmarks;
 
