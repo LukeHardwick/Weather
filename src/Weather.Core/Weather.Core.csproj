@@ -2,7 +2,6 @@
 
   <ItemGroup>
     <PackageReference Include="PureHDF" />
-    <PackageReference Include="System.Numerics.Tensors" />
   </ItemGroup>
 
   <ItemGroup>

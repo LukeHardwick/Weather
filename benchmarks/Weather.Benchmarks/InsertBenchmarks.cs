@@ -76,8 +76,8 @@ public class InsertValuesBenchmarks
             RunId = v.RunId,
             ParameterId = v.ParameterId,
             LeadHour = v.LeadHour,
-            CellI = v.CellI,
-            CellJ = v.CellJ,
+            LatitudeIndex = v.LatitudeIndex,
+            LongitudeIndex = v.LongitudeIndex,
             Value = v.Value
         }));
         await db.SaveChangesAsync();
@@ -155,18 +155,18 @@ internal static class BenchData
             var values = TileData.Values(t.Data);
             for (var l = 0; l < t.LeadMinutes.Length; l++)
             {
-                for (var y = 0; y < scheme.TileNy; y++)
+                for (var y = 0; y < scheme.TileHeight; y++)
                 {
-                    for (var x = 0; x < scheme.TileNx; x++)
+                    for (var x = 0; x < scheme.TileWidth; x++)
                     {
                         rows.Add(new BenchValue
                         {
                             RunId = t.RunId,
                             ParameterId = t.ParameterId,
                             LeadHour = (short)(t.LeadMinutes[l] / 60),
-                            CellI = (short)(t.TileY * scheme.TileNy + y),
-                            CellJ = (short)(t.TileX * scheme.TileNx + x),
-                            Value = values[(l * scheme.TileNy + y) * scheme.TileNx + x]
+                            LatitudeIndex = (short)(t.TileY * scheme.TileHeight + y),
+                            LongitudeIndex = (short)(t.TileX * scheme.TileWidth + x),
+                            Value = values[(l * scheme.TileHeight + y) * scheme.TileWidth + x]
                         });
                         if (rows.Count == count)
                         {

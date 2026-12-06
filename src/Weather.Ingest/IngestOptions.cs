@@ -19,7 +19,7 @@ public sealed class IngestOptions
     [Range(0, 168)]
     public int? MaxLeadHours { get; set; }
 
-    /// <summary>Parameter codes to load; empty loads all. Wind u/v codes pull in their speed and direction files.</summary>
+    /// <summary>Parameter codes to load; empty loads all.</summary>
     public IList<string> Parameters { get; init; } = [];
 
     /// <summary>

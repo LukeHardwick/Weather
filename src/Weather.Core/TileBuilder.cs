@@ -113,8 +113,8 @@ public static class TileBuilder
     {
         TileData.EnsureLittleEndian();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSlabBytes);
-        var tny = scheme.TileNy;
-        var tnx = scheme.TileNx;
+        var tny = scheme.TileHeight;
+        var tnx = scheme.TileWidth;
         if (tny <= 0 || tnx <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(scheme), "Tile dimensions must be positive.");

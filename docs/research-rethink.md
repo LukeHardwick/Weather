@@ -327,7 +327,7 @@ Each area request decompresses about 61 MB of 37-level tiles to return 63k value
 ## 9. Recommended next steps (in order)
 
 1. **Mmap file reads (idea 9):** about 6 lines. Confirm with `scripts/timed-ingest.sh` and `verify` on a quiet machine.
-2. **Store source wind speed and direction (idea 1):** removes code and gives exact values. Re-measure size and ingest. u/v helper at read time.
+2. **Store source wind speed and direction (idea 1):** **Done.** Removed `Wind.ToComponents`, `System.Numerics.Tensors`, and `parameter.is_derived`; `tile_20261202` shrank from 1,010 MB to **756 MB (−25.1%)**, wind storage dropped **−57.6%** (455 MB → 193 MB), `VACUUM (FREEZE, ANALYZE)` dropped 25–37%, and `verify` matched 60/60 files bit-for-bit including wind. u/v helper remains a read-time concern.
 3. **Writer cap (idea 4):** sweep the writer count.
 4. **Ask consumers the questions in §8** before deciding ideas 3 and 5.
 5. **Harness:** aircraft trajectory pattern plus a tile-cache backend (§7.6). This leads into the shared reader library (idea 10).

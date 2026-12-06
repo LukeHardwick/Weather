@@ -11,7 +11,7 @@ namespace Weather.Ingest;
 /// cell, level and lead time with the values PureHDF reads from the .nc file.
 /// Values are stored as float32 exactly as read, so every value must be identical (NaN stays NaN).
 /// Fails if nothing could be checked, if a file's run is missing or not complete, or if a field has the wrong
-/// number of tiles. Wind speed/direction files are not checked here (they are stored as derived u/v).
+/// number of tiles.
 /// </summary>
 public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFactory, IOptions<IngestOptions> options, ILogger<Verifier> logger)
 {
@@ -30,7 +30,6 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                     .Select(MetOfficeFileName.TryParse)
                     .OfType<MetOfficeFileName>(),
                 options.Value)
-            .Where(f => !Ingester.WindSourceCodes.Contains(f.ParameterCode))
             .ToList();
         var duplicates = Ingester.FindDuplicates(matching);
         if (duplicates.Count > 0)
@@ -90,13 +89,13 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 for (var k = 0; k < t.LevelCount; k++)
                 {
                     var expectedLevel = original.LevelSpan(k);
-                    for (var y = 0; y < scheme.TileNy; y++)
+                    for (var y = 0; y < scheme.TileHeight; y++)
                     {
-                        for (var x = 0; x < scheme.TileNx; x++)
+                        for (var x = 0; x < scheme.TileWidth; x++)
                         {
                             var stored = values[scheme.ValueIndex(l, t.LevelCount, k, y, x)];
-                            var row = t.TileY * scheme.TileNy + y - range.I0;
-                            var col = t.TileX * scheme.TileNx + x - range.J0;
+                            var row = t.TileY * scheme.TileHeight + y - range.I0;
+                            var col = t.TileX * scheme.TileWidth + x - range.J0;
                             var expected = expectedLevel[row * range.Cols + col];
                             compared++;
 
@@ -139,7 +138,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     [LoggerMessage(Level = LogLevel.Error, Message = "{Message}")]
     private partial void LogDuplicateFiles(string message);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Nothing to check: no Met Office .nc files (other than wind speed/direction) match the configured filters in {Folder}")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Nothing to check: no Met Office .nc files match the configured filters in {Folder}")]
     private partial void LogNothingToCheck(string folder);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "NOT LOADED {File}: run for coverage {Coverage} is {Status}")]

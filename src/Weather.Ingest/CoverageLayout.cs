@@ -9,7 +9,7 @@ public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGr
 {
     public const string DefaultDatasetCode = "global-deterministic-10km";
 
-    public int TilesPerField => Range.Rows / Scheme.TileNy * (Range.Cols / Scheme.TileNx);
+    public int TilesPerField => Range.Rows / Scheme.TileHeight * (Range.Cols / Scheme.TileWidth);
 
     public static async Task<CoverageLayout> LoadAsync(WeatherDbContext db, string coverageName, CancellationToken ct)
     {
@@ -18,9 +18,9 @@ public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGr
         var coverage = await db.Coverages.SingleOrDefaultAsync(c => c.DatasetId == dataset.Id && c.Name == coverageName, ct)
             ?? throw new InvalidOperationException($"No coverage named '{coverageName}' for {DefaultDatasetCode}.");
         var g = dataset.Grid;
-        var grid = new GlobalGrid(g.Code, g.Nx, g.Ny, g.Lon0, g.Lat0, g.DLon, g.DLat);
-        var scheme = new TileScheme(schemeRow.TileNx, schemeRow.TileNy, schemeRow.BlockSteps);
-        var range = scheme.AlignToTiles(grid.RangeFor(new BoundingBox(coverage.MinLat, coverage.MaxLat, coverage.MinLon, coverage.MaxLon)), grid);
+        var grid = new GlobalGrid(g.Code, g.LongitudeCount, g.LatitudeCount, g.OriginLongitude, g.OriginLatitude, g.LongitudeStep, g.LatitudeStep);
+        var scheme = new TileScheme(schemeRow.TileWidth, schemeRow.TileHeight, schemeRow.BlockHours);
+        var range = scheme.AlignToTiles(grid.RangeFor(new BoundingBox(coverage.MinLatitude, coverage.MaxLatitude, coverage.MinLongitude, coverage.MaxLongitude)), grid);
         return new CoverageLayout(dataset, coverage, grid, scheme, range);
     }
 }

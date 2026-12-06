@@ -10,8 +10,8 @@ Results and recommendations: [docs/spike-report.md](docs/spike-report.md).
 
 | Path | What |
 |---|---|
-| `src/Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder, wind u/v conversion. No database code. |
-| `src/Weather.Data` | EF Core context, entities, migrations, binary COPY writer. |
+| `src/Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder. No database code. |
+| `src/Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, migrations, binary COPY writer. |
 | `src/Weather.Ingest` | Command-line ingester and verifier. |
 | `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, decode/encode costs, `bytea` vs `real[]` tiles, WAL compression, block memory profiling. |
 | `tools/Weather.ReadHarness` | Measuring tool, not the product API: ASP.NET Core minimal API serving point/profile/area reads from pluggable storage backends (`IReadBackend`). See [docs/research-rethink.md](docs/research-rethink.md#7-read-harness-tools). |
@@ -88,8 +88,8 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
   `reference_time` (drop a partition to delete old data), each with lz4 compression on `data`, created on first use
   under an advisory lock so several ingests can start on the same day. No foreign keys:
   the ingester owns the ids, so delete a run's tiles explicitly.
-* **Wind** is stored as `eastward_wind_*` / `northward_wind_*` (u/v), derived from the speed and direction files,
-  because direction cannot be interpolated.
+* **Wind** is stored directly as the source `wind_speed_*` and `wind_direction_*` fields (exact float32, no
+  ingest-time u/v derivation; u/v conversion is a read-time concern when interpolating).
 * A run is marked `complete` only when every block loaded; readers should ignore other runs.
 
 ## Known limitations

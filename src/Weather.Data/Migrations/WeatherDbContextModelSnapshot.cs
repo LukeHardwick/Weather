@@ -77,17 +77,17 @@ namespace Weather.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
-                    b.Property<short>("CellI")
+                    b.Property<short>("LatitudeIndex")
                         .HasColumnType("smallint")
-                        .HasColumnName("cell_i");
-
-                    b.Property<short>("CellJ")
-                        .HasColumnType("smallint")
-                        .HasColumnName("cell_j");
+                        .HasColumnName("latitude_index");
 
                     b.Property<short>("LeadHour")
                         .HasColumnType("smallint")
                         .HasColumnName("lead_hour");
+
+                    b.Property<short>("LongitudeIndex")
+                        .HasColumnType("smallint")
+                        .HasColumnName("longitude_index");
 
                     b.Property<short>("ParameterId")
                         .HasColumnType("smallint")
@@ -104,9 +104,9 @@ namespace Weather.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_bench_value");
 
-                    b.HasIndex("RunId", "ParameterId", "LeadHour", "CellI", "CellJ")
+                    b.HasIndex("RunId", "ParameterId", "LeadHour", "LatitudeIndex", "LongitudeIndex")
                         .IsUnique()
-                        .HasDatabaseName("ix_bench_value_run_id_parameter_id_lead_hour_cell_i_cell_j");
+                        .HasDatabaseName("ix_bench_value_run_id_parameter_id_lead_hour_latitude_index_lo");
 
                     b.ToTable("bench_value", (string)null);
                 });
@@ -124,21 +124,21 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("dataset_id");
 
-                    b.Property<double>("MaxLat")
+                    b.Property<double>("MaxLatitude")
                         .HasColumnType("double precision")
-                        .HasColumnName("max_lat");
+                        .HasColumnName("max_latitude");
 
-                    b.Property<double>("MaxLon")
+                    b.Property<double>("MaxLongitude")
                         .HasColumnType("double precision")
-                        .HasColumnName("max_lon");
+                        .HasColumnName("max_longitude");
 
-                    b.Property<double>("MinLat")
+                    b.Property<double>("MinLatitude")
                         .HasColumnType("double precision")
-                        .HasColumnName("min_lat");
+                        .HasColumnName("min_latitude");
 
-                    b.Property<double>("MinLon")
+                    b.Property<double>("MinLongitude")
                         .HasColumnType("double precision")
-                        .HasColumnName("min_lon");
+                        .HasColumnName("min_longitude");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -159,20 +159,20 @@ namespace Weather.Data.Migrations
                         {
                             Id = (short)1,
                             DatasetId = (short)1,
-                            MaxLat = 43.0,
-                            MaxLon = -32.0,
-                            MinLat = 17.0,
-                            MinLon = -64.0,
+                            MaxLatitude = 43.0,
+                            MaxLongitude = -32.0,
+                            MinLatitude = 17.0,
+                            MinLongitude = -64.0,
                             Name = "MissionLand"
                         },
                         new
                         {
                             Id = (short)2,
                             DatasetId = (short)1,
-                            MaxLat = 90.0,
-                            MaxLon = 180.0,
-                            MinLat = -90.0,
-                            MinLon = -180.0,
+                            MaxLatitude = 90.0,
+                            MaxLongitude = 180.0,
+                            MinLatitude = -90.0,
+                            MinLongitude = -180.0,
                             Name = "World"
                         });
                 });
@@ -254,34 +254,34 @@ namespace Weather.Data.Migrations
                         .HasColumnType("text")
                         .HasColumnName("code");
 
-                    b.Property<string>("Crs")
+                    b.Property<string>("CoordinateReferenceSystem")
                         .IsRequired()
                         .HasColumnType("text")
-                        .HasColumnName("crs");
+                        .HasColumnName("coordinate_reference_system");
 
-                    b.Property<double>("DLat")
-                        .HasColumnType("double precision")
-                        .HasColumnName("d_lat");
-
-                    b.Property<double>("DLon")
-                        .HasColumnType("double precision")
-                        .HasColumnName("d_lon");
-
-                    b.Property<double>("Lat0")
-                        .HasColumnType("double precision")
-                        .HasColumnName("lat0");
-
-                    b.Property<double>("Lon0")
-                        .HasColumnType("double precision")
-                        .HasColumnName("lon0");
-
-                    b.Property<int>("Nx")
+                    b.Property<int>("LatitudeCount")
                         .HasColumnType("integer")
-                        .HasColumnName("nx");
+                        .HasColumnName("latitude_count");
 
-                    b.Property<int>("Ny")
+                    b.Property<double>("LatitudeStep")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude_step");
+
+                    b.Property<int>("LongitudeCount")
                         .HasColumnType("integer")
-                        .HasColumnName("ny");
+                        .HasColumnName("longitude_count");
+
+                    b.Property<double>("LongitudeStep")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude_step");
+
+                    b.Property<double>("OriginLatitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("origin_latitude");
+
+                    b.Property<double>("OriginLongitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("origin_longitude");
 
                     b.HasKey("Id")
                         .HasName("pk_grid");
@@ -297,13 +297,13 @@ namespace Weather.Data.Migrations
                         {
                             Id = (short)1,
                             Code = "metoffice-global-10km",
-                            Crs = "EPSG:4326",
-                            DLat = 0.09375,
-                            DLon = 0.140625,
-                            Lat0 = -89.953125,
-                            Lon0 = -179.9296875,
-                            Nx = 2560,
-                            Ny = 1920
+                            CoordinateReferenceSystem = "EPSG:4326",
+                            LatitudeCount = 1920,
+                            LatitudeStep = 0.09375,
+                            LongitudeCount = 2560,
+                            LongitudeStep = 0.140625,
+                            OriginLatitude = -89.953125,
+                            OriginLongitude = -179.9296875
                         });
                 });
 
@@ -393,6 +393,9 @@ namespace Weather.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_model_run");
 
+                    b.HasIndex("CoverageId")
+                        .HasDatabaseName("ix_model_run_coverage_id");
+
                     b.HasIndex("DatasetId", "ReferenceTime", "CoverageId")
                         .IsUnique()
                         .HasDatabaseName("ix_model_run_dataset_id_reference_time_coverage_id");
@@ -421,10 +424,6 @@ namespace Weather.Data.Migrations
                     b.Property<short>("DatasetId")
                         .HasColumnType("smallint")
                         .HasColumnName("dataset_id");
-
-                    b.Property<bool>("IsDerived")
-                        .HasColumnType("boolean")
-                        .HasColumnName("is_derived");
 
                     b.Property<string>("LevelType")
                         .IsRequired()
@@ -518,24 +517,27 @@ namespace Weather.Data.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<short>("Id"));
 
-                    b.Property<int>("BlockSteps")
+                    b.Property<int>("BlockHours")
                         .HasColumnType("integer")
-                        .HasColumnName("block_steps");
+                        .HasColumnName("block_hours");
 
                     b.Property<short>("GridId")
                         .HasColumnType("smallint")
                         .HasColumnName("grid_id");
 
-                    b.Property<int>("TileNx")
+                    b.Property<int>("TileHeight")
                         .HasColumnType("integer")
-                        .HasColumnName("tile_nx");
+                        .HasColumnName("tile_height");
 
-                    b.Property<int>("TileNy")
+                    b.Property<int>("TileWidth")
                         .HasColumnType("integer")
-                        .HasColumnName("tile_ny");
+                        .HasColumnName("tile_width");
 
                     b.HasKey("Id")
                         .HasName("pk_tile_scheme");
+
+                    b.HasIndex("GridId")
+                        .HasDatabaseName("ix_tile_scheme_grid_id");
 
                     b.ToTable("tile_scheme", (string)null);
 
@@ -543,11 +545,21 @@ namespace Weather.Data.Migrations
                         new
                         {
                             Id = (short)1,
-                            BlockSteps = 6,
+                            BlockHours = 6,
                             GridId = (short)1,
-                            TileNx = 16,
-                            TileNy = 16
+                            TileHeight = 16,
+                            TileWidth = 16
                         });
+                });
+
+            modelBuilder.Entity("Weather.Data.Coverage", b =>
+                {
+                    b.HasOne("Weather.Data.Dataset", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_coverage_datasets_dataset_id");
                 });
 
             modelBuilder.Entity("Weather.Data.Dataset", b =>
@@ -555,11 +567,58 @@ namespace Weather.Data.Migrations
                     b.HasOne("Weather.Data.Grid", "Grid")
                         .WithMany()
                         .HasForeignKey("GridId")
-                        .OnDelete(DeleteBehavior.Cascade)
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
-                        .HasConstraintName("fk_dataset_grid_grid_id");
+                        .HasConstraintName("fk_dataset_grids_grid_id");
 
                     b.Navigation("Grid");
+                });
+
+            modelBuilder.Entity("Weather.Data.IngestedFile", b =>
+                {
+                    b.HasOne("Weather.Data.ModelRun", null)
+                        .WithMany()
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_ingested_file_model_runs_run_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.ModelRun", b =>
+                {
+                    b.HasOne("Weather.Data.Coverage", null)
+                        .WithMany()
+                        .HasForeignKey("CoverageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_model_run_coverage_coverage_id");
+
+                    b.HasOne("Weather.Data.Dataset", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_model_run_dataset_dataset_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.Parameter", b =>
+                {
+                    b.HasOne("Weather.Data.Dataset", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_parameter_dataset_dataset_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.TileSchemeEntity", b =>
+                {
+                    b.HasOne("Weather.Data.Grid", null)
+                        .WithMany()
+                        .HasForeignKey("GridId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_tile_scheme_grid_grid_id");
                 });
 #pragma warning restore 612, 618
         }

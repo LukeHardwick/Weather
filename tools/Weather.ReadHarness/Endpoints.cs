@@ -128,7 +128,7 @@ public static class Endpoints
                 {
                     Parameter = p!.Code, p.Units, LeadMinutes = leadMinutes, Level = level,
                     field.Range.Rows, field.Range.Cols,
-                    Lat0 = g.Lat(field.Range.I0), Lon0 = g.Lon(field.Range.J0), g.DLat, g.DLon,
+                    Lat0 = g.Lat(field.Range.I0), Lon0 = g.Lon(field.Range.J0), DLat = g.LatitudeStep, DLon = g.LongitudeStep,
                     field.Values,
                 });
         });
@@ -187,7 +187,7 @@ public static class Endpoints
             }
         }
 
-        return new BoundingBox(MinLat: v[1], MaxLat: v[3], MinLon: v[0], MaxLon: v[2]);
+        return new BoundingBox(MinLatitude: v[1], MaxLatitude: v[3], MinLongitude: v[0], MaxLongitude: v[2]);
     }
 
     /// <summary>Raw little-endian float32; an area also reports its shape in X-Rows / X-Cols.</summary>

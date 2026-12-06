@@ -84,10 +84,10 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
             " AND tile_y BETWEEN $5 AND $6 AND tile_x BETWEEN $7 AND $8");
         AddKey(cmd, query.Run, query.Parameter);
         cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)Scheme.BlockOf(query.LeadMinutes) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I0 / Scheme.TileNy) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I1 / Scheme.TileNy) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J0 / Scheme.TileNx) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J1 / Scheme.TileNx) });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I0 / Scheme.TileHeight) });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I1 / Scheme.TileHeight) });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J0 / Scheme.TileWidth) });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J1 / Scheme.TileWidth) });
 
         var result = new float[r.Rows * r.Cols];
         var found = false;
@@ -101,14 +101,14 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
             }
 
             found = true;
-            var i0 = reader.GetInt16(1) * Scheme.TileNy;
-            var j0 = reader.GetInt16(2) * Scheme.TileNx;
+            var i0 = reader.GetInt16(1) * Scheme.TileHeight;
+            var j0 = reader.GetInt16(2) * Scheme.TileWidth;
             var levelCount = reader.GetInt16(4);
             var data = TileData.Values(reader.GetFieldValue<byte[]>(5));
-            for (var y = Math.Max(0, r.I0 - i0); y < Scheme.TileNy && i0 + y <= r.I1; y++)
+            for (var y = Math.Max(0, r.I0 - i0); y < Scheme.TileHeight && i0 + y <= r.I1; y++)
             {
                 var src = Scheme.ValueIndex(l, levelCount, query.LevelIndex, y, 0);
-                for (var x = Math.Max(0, r.J0 - j0); x < Scheme.TileNx && j0 + x <= r.J1; x++)
+                for (var x = Math.Max(0, r.J0 - j0); x < Scheme.TileWidth && j0 + x <= r.J1; x++)
                 {
                     result[(i0 + y - r.I0) * r.Cols + (j0 + x - r.J0)] = data[src + x];
                 }
@@ -119,7 +119,7 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
     }
 
     private (short TileY, short TileX, int Y, int X) Locate(Cell c) =>
-        ((short)(c.I / Scheme.TileNy), (short)(c.J / Scheme.TileNx), c.I % Scheme.TileNy, c.J % Scheme.TileNx);
+        ((short)(c.I / Scheme.TileHeight), (short)(c.J / Scheme.TileWidth), c.I % Scheme.TileHeight, c.J % Scheme.TileWidth);
 
     private static void AddKey(NpgsqlCommand cmd, RunInfo run, ParameterInfo p)
     {

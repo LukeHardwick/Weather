@@ -63,15 +63,15 @@ public static class TileCopyWriter
     public static async Task<ulong> CopyValuesAsync(NpgsqlConnection conn, IEnumerable<BenchValue> rows, CancellationToken ct = default)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            "COPY bench_value (run_id, parameter_id, lead_hour, cell_i, cell_j, value) FROM STDIN (FORMAT BINARY)", ct);
+            "COPY bench_value (run_id, parameter_id, lead_hour, latitude_index, longitude_index, value) FROM STDIN (FORMAT BINARY)", ct);
         foreach (var v in rows)
         {
             await importer.StartRowAsync(ct);
             await importer.WriteAsync(v.RunId, NpgsqlDbType.Integer, ct);
             await importer.WriteAsync(v.ParameterId, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(v.LeadHour, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(v.CellI, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(v.CellJ, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.LatitudeIndex, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(v.LongitudeIndex, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(v.Value, NpgsqlDbType.Real, ct);
         }
         return await importer.CompleteAsync(ct);
