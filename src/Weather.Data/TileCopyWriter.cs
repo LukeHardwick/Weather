@@ -14,12 +14,12 @@ public static class TileCopyWriter
         DateTime referenceTime,
         int runId,
         short parameterId,
-        short block,
+        short leadMinutes,
         TileBatch batch,
         CancellationToken ct = default)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            $"COPY {table} (reference_time, run_id, parameter_id, block, tile_y, tile_x, lead_minutes, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+            $"COPY {table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
         var tiles = batch.Tiles;
         for (var i = 0; i < tiles.Count; i++)
         {
@@ -28,10 +28,9 @@ public static class TileCopyWriter
             await importer.WriteAsync(referenceTime, NpgsqlDbType.TimestampTz, ct);
             await importer.WriteAsync(runId, NpgsqlDbType.Integer, ct);
             await importer.WriteAsync(parameterId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(block, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(leadMinutes, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(checked((short)t.TileY), NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(checked((short)t.TileX), NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Array | NpgsqlDbType.Integer, ct);
             await importer.WriteAsync(checked((short)t.LevelCount), NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.Data, NpgsqlDbType.Bytea, ct);
         }

@@ -12,8 +12,8 @@ using Weather.Data;
 namespace Weather.Data.Migrations
 {
     [DbContext(typeof(WeatherDbContext))]
-    [Migration("20261206101917_AddTilePartitioning")]
-    partial class AddTilePartitioning
+    [Migration("20261206103336_Initial")]
+    partial class Initial
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -383,9 +383,9 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("parameter_id");
 
-                    b.Property<short>("Block")
+                    b.Property<short>("LeadMinutes")
                         .HasColumnType("smallint")
-                        .HasColumnName("block");
+                        .HasColumnName("lead_minutes");
 
                     b.Property<short>("TileY")
                         .HasColumnType("smallint")
@@ -404,16 +404,11 @@ namespace Weather.Data.Migrations
                         .HasColumnType("bytea")
                         .HasColumnName("data");
 
-                    b.PrimitiveCollection<int[]>("LeadMinutes")
-                        .IsRequired()
-                        .HasColumnType("integer[]")
-                        .HasColumnName("lead_minutes");
-
                     b.Property<short>("LevelCount")
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
+                    b.HasKey("RunId", "ParameterId", "LeadMinutes", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_tile");
 
                     b.ToTable("tile", null, t =>
@@ -430,10 +425,6 @@ namespace Weather.Data.Migrations
                         .HasColumnName("id");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<short>("Id"));
-
-                    b.Property<int>("BlockHours")
-                        .HasColumnType("integer")
-                        .HasColumnName("block_hours");
 
                     b.Property<short>("GridId")
                         .HasColumnType("smallint")
@@ -459,10 +450,9 @@ namespace Weather.Data.Migrations
                         new
                         {
                             Id = (short)1,
-                            BlockHours = 6,
                             GridId = (short)1,
-                            TileHeight = 16,
-                            TileWidth = 16
+                            TileHeight = 32,
+                            TileWidth = 32
                         });
                 });
 

@@ -14,20 +14,19 @@ namespace Weather.Data.Migrations
             //  * daily partitions by reference_time (old data removed by dropping partitions)
             //  * no foreign keys: deleting a run would otherwise scan every partition, and each COPY row paid key checks
             //  * PK starts with run_id (review item D10): inside a daily partition run_id determines reference_time, so
-            //    block DELETEs and lookups by run use the leading prefix; readers still pass reference_time to prune partitions
-            //  * exact little-endian float32 values in bytea with explicit lz4 compression per partition
+            //    per-file DELETEs and lookups by run use the leading prefix; readers still pass reference_time to prune partitions
+            //  * exact little-endian float32 values in bytea with explicit lz4 compression per partition (32x32 tiles >= 4 KB)
             migrationBuilder.Sql(@"
 CREATE TABLE tile (
     reference_time timestamptz NOT NULL,
     run_id         integer     NOT NULL,
     parameter_id   smallint    NOT NULL,
-    block          smallint    NOT NULL,
+    lead_minutes   smallint    NOT NULL,
     tile_y         smallint    NOT NULL,
     tile_x         smallint    NOT NULL,
-    lead_minutes   integer[]   NOT NULL,
     level_count    smallint    NOT NULL,
     data           bytea       NOT NULL,
-    PRIMARY KEY (run_id, parameter_id, block, tile_y, tile_x, reference_time)
+    PRIMARY KEY (run_id, parameter_id, lead_minutes, tile_y, tile_x, reference_time)
 ) PARTITION BY RANGE (reference_time);
 ALTER TABLE tile ALTER COLUMN data SET COMPRESSION lz4;
 
@@ -52,7 +51,7 @@ BEGIN
     END IF;
 END $$;
 
--- One value from a tile's data; i is 0-based, ((lead_index * level_count + level) * 16 + y) * 16 + x.
+-- One value from a tile's data; i is 0-based, (level * 32 + y) * 32 + x.
 -- substring() decompresses only as far as it needs, so this is cheap for a single value.
 -- Exact: every float32 is exactly representable in float8. -0, subnormals, NaN and +-Infinity are kept.
 CREATE FUNCTION tile_value(data bytea, i integer) RETURNS real
@@ -73,8 +72,8 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
 $$;
 COMMENT ON FUNCTION tile_value(bytea, integer) IS 'Value i (0-based) of a tile''s little-endian float32 data.';
 
--- Every value of a tile, in [lead][level][y][x] order (array subscript = index + 1). About 20 ms for a
--- 37-level pressure tile. The tile is copied into d once: reading a stored (compressed) value byte by byte
+-- Every value of a tile, in [level][y][x] order (array subscript = index + 1).
+-- The tile is copied into d once: reading a stored (compressed) value byte by byte
 -- would otherwise decompress the whole tile again on every read. For bulk work, TileData.Values in C# is faster.
 CREATE FUNCTION tile_values(data bytea) RETURNS real[]
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS $$

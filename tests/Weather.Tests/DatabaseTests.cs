@@ -60,7 +60,7 @@ public sealed class PartitionTests : IAsyncLifetime
     public async Task TileCopyWriter_BatchOverload_RoundTripsPooledMultiSlabTiles()
     {
         var ct = TestContext.Current.CancellationToken;
-        var scheme = new TileScheme(2, 2, 6);
+        var scheme = new TileScheme(2, 2);
         var range = new CellRange(0, 1, 0, 5); // 2 rows x 6 cols -> 3 tiles (16 bytes each)
         float[] fieldA = [1.25f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, -0f, 42.5f, 7f, 8f, 9f, 10f, 11f, 12f];
         float[] fieldB = [-10f, -20f, -30f, -40f, -50f, -60f, -70f, -80f, -90f, -100f, -110f, -120f];
@@ -68,8 +68,8 @@ public sealed class PartitionTests : IAsyncLifetime
         // maxSlabBytes = 32 forces 3 tiles of 16 bytes across 2 slabs (2 + 1), exercising non-zero slices and multiple slabs.
         using var slabA = TestSlabs.Make(range, fieldA);
         using var slabB = TestSlabs.Make(range, fieldB);
-        using var batchA = TileBuilder.Build(scheme, range, [0], [slabA], maxSlabBytes: 32);
-        using var batchB = TileBuilder.Build(scheme, range, [0], [slabB], maxSlabBytes: 32);
+        using var batchA = TileBuilder.Build(scheme, range, slabA, maxSlabBytes: 32);
+        using var batchB = TileBuilder.Build(scheme, range, slabB, maxSlabBytes: 32);
         Assert.Equal(2, batchA.SlabCount);
 
         var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
@@ -79,12 +79,12 @@ public sealed class PartitionTests : IAsyncLifetime
             await create.ExecuteNonQueryAsync(ct);
         }
 
-        var writtenA = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 10, block: 2, batchA, ct);
-        var writtenB = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 11, block: 2, batchB, ct);
+        var writtenA = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 10, leadMinutes: 120, batchA, ct);
+        var writtenB = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 11, leadMinutes: 120, batchB, ct);
         Assert.Equal(6UL, writtenA + writtenB);
 
         await using var cmd = new NpgsqlCommand(
-            "SELECT reference_time, run_id, block, parameter_id, tile_y, tile_x, lead_minutes, level_count, data FROM tile_copy_test ORDER BY parameter_id, tile_y, tile_x", conn);
+            "SELECT reference_time, run_id, lead_minutes, parameter_id, tile_y, tile_x, level_count, data FROM tile_copy_test ORDER BY parameter_id, tile_y, tile_x", conn);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var expected = new[] { ((short)10, batchA), ((short)11, batchB) }
             .SelectMany(p => p.Item2.Tiles.Select(t => (ParamId: p.Item1, Tile: t)))
@@ -95,13 +95,12 @@ public sealed class PartitionTests : IAsyncLifetime
             var (paramId, tile) = expected[seen++];
             Assert.Equal(refTime, reader.GetDateTime(0).ToUniversalTime());
             Assert.Equal(7, reader.GetInt32(1));
-            Assert.Equal((short)2, reader.GetInt16(2));
+            Assert.Equal((short)120, reader.GetInt16(2));
             Assert.Equal(paramId, reader.GetInt16(3));
             Assert.Equal(tile.TileY, reader.GetInt16(4));
             Assert.Equal(tile.TileX, reader.GetInt16(5));
-            Assert.Equal(tile.LeadMinutes, reader.GetFieldValue<int[]>(6));
-            Assert.Equal(tile.LevelCount, reader.GetInt16(7));
-            Assert.Equal(tile.Data.ToArray(), reader.GetFieldValue<byte[]>(8));
+            Assert.Equal(tile.LevelCount, reader.GetInt16(6));
+            Assert.Equal(tile.Data.ToArray(), reader.GetFieldValue<byte[]>(7));
         }
 
         Assert.Equal(expected.Count, seen);
@@ -120,7 +119,7 @@ public sealed class PartitionTests : IAsyncLifetime
             WHERE i.indrelid = 'tile'::regclass AND i.indisprimary
             """);
         var columns = (string[])(await cmd.ExecuteScalarAsync(ct))!;
-        Assert.Equal(["run_id", "parameter_id", "block", "tile_y", "tile_x", "reference_time"], columns);
+        Assert.Equal(["run_id", "parameter_id", "lead_minutes", "tile_y", "tile_x", "reference_time"], columns);
     }
 
     [Fact]

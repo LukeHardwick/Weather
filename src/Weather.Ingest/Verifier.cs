@@ -66,10 +66,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 continue;
             }
 
-            var block = (short)scheme.BlockOf(f.LeadMinutes);
+            var leadMinutes = checked((short)f.LeadMinutes);
             var tiles = await db.Tiles.AsNoTracking()
-                .Where(t => t.ReferenceTime == run.ReferenceTime && t.RunId == run.Id && t.ParameterId == p.Id && t.Block == block
-                            && t.LeadMinutes.Contains(f.LeadMinutes))
+                .Where(t => t.ReferenceTime == run.ReferenceTime && t.RunId == run.Id && t.ParameterId == p.Id && t.LeadMinutes == leadMinutes)
                 .ToListAsync(ct);
             if (tiles.Count != layout.TilesPerField)
             {
@@ -84,7 +83,6 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             double maxErr = 0;
             foreach (var t in tiles)
             {
-                var l = Array.IndexOf(t.LeadMinutes, f.LeadMinutes);
                 var values = TileData.Values(t.Data);
                 for (var k = 0; k < t.LevelCount; k++)
                 {
@@ -93,7 +91,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                     {
                         for (var x = 0; x < scheme.TileWidth; x++)
                         {
-                            var stored = values[scheme.ValueIndex(l, t.LevelCount, k, y, x)];
+                            var stored = values[scheme.ValueIndex(k, y, x)];
                             var row = t.TileY * scheme.TileHeight + y - range.I0;
                             var col = t.TileX * scheme.TileWidth + x - range.J0;
                             var expected = expectedLevel[row * range.Cols + col];

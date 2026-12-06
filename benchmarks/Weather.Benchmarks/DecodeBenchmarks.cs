@@ -7,13 +7,11 @@ namespace Weather.Benchmarks;
 [MemoryDiagnoser]
 public class DecodeBenchmarks
 {
-    private static readonly int[] SixLeads = [0, 60, 120, 180, 240, 300];
-
     private string _pressureFile = "";
     private string _singleFile = "";
     private CellRange _missionLand;
-    private FieldSlab[] _pressureLeads = [];
-    private FieldSlab[] _singleLeads = [];
+    private FieldSlab? _pressureSlab;
+    private FieldSlab? _singleSlab;
 
     [GlobalSetup]
     public void Setup()
@@ -25,23 +23,15 @@ public class DecodeBenchmarks
         var grid = GlobalGrid.MetOfficeGlobal10km;
         _missionLand = TileScheme.Default.AlignToTiles(grid.RangeFor(BoundingBox.MissionLand), grid);
 
-        // Allocate 6 distinct slabs so TileBuilder benchmarks read the realistic 6-lead memory footprint (~61 MB / ~1.7 MB).
-        _pressureLeads = Enumerable.Range(0, 6).Select(_ => NetCdfFieldReader.ReadSlab(_pressureFile, _missionLand)).ToArray();
-        _singleLeads = Enumerable.Range(0, 6).Select(_ => NetCdfFieldReader.ReadSlab(_singleFile, _missionLand)).ToArray();
+        _pressureSlab = NetCdfFieldReader.ReadSlab(_pressureFile, _missionLand);
+        _singleSlab = NetCdfFieldReader.ReadSlab(_singleFile, _missionLand);
     }
 
     [GlobalCleanup]
     public void Cleanup()
     {
-        foreach (var slab in _pressureLeads)
-        {
-            slab.Dispose();
-        }
-
-        foreach (var slab in _singleLeads)
-        {
-            slab.Dispose();
-        }
+        _pressureSlab?.Dispose();
+        _singleSlab?.Dispose();
     }
 
     [Benchmark]
@@ -66,16 +56,16 @@ public class DecodeBenchmarks
     }
 
     [Benchmark]
-    public long TileBuilder_SingleLevelBlock_270Tiles()
+    public long TileBuilder_SingleLevelField_80Tiles()
     {
-        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, SixLeads, _singleLeads);
+        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, _singleSlab!);
         return batch.TotalDataBytes;
     }
 
     [Benchmark]
-    public long TileBuilder_PressureBlock_270Tiles()
+    public long TileBuilder_PressureField_80Tiles()
     {
-        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, SixLeads, _pressureLeads);
+        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, _pressureSlab!);
         return batch.TotalDataBytes;
     }
 }

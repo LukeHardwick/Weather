@@ -12,7 +12,7 @@ using Weather.Benchmarks;
 namespace Weather.Benchmarks.Migrations
 {
     [DbContext(typeof(BenchDbContext))]
-    [Migration("20261206102031_InitialBenchmarks")]
+    [Migration("20261206103751_InitialBenchmarks")]
     partial class InitialBenchmarks
     {
         /// <inheritdoc />
@@ -35,9 +35,9 @@ namespace Weather.Benchmarks.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("parameter_id");
 
-                    b.Property<short>("Block")
+                    b.Property<short>("LeadMinutes")
                         .HasColumnType("smallint")
-                        .HasColumnName("block");
+                        .HasColumnName("lead_minutes");
 
                     b.Property<short>("TileY")
                         .HasColumnType("smallint")
@@ -56,16 +56,11 @@ namespace Weather.Benchmarks.Migrations
                         .HasColumnType("bytea")
                         .HasColumnName("data");
 
-                    b.PrimitiveCollection<int[]>("LeadMinutes")
-                        .IsRequired()
-                        .HasColumnType("integer[]")
-                        .HasColumnName("lead_minutes");
-
                     b.Property<short>("LevelCount")
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("RunId", "ParameterId", "Block", "TileY", "TileX", "ReferenceTime")
+                    b.HasKey("RunId", "ParameterId", "LeadMinutes", "TileY", "TileX", "ReferenceTime")
                         .HasName("pk_bench_tile");
 
                     b.ToTable("bench_tile", (string)null);

@@ -58,10 +58,9 @@ scripts/timed-ingest.sh <label> <runs>   # empties the tile tables, CHECKPOINT, 
 `--max-lead 24`, `--params a b c` (default: all), `--freeze true|false` (default: `true`, runs `VACUUM (FREEZE, ANALYZE)`
 on the day's partition right after a completed load and reports `FreezeMs` separately from `WallSeconds`). Each run writes
 `ingest-summary-<time>.json` into the input folder.
-Re-running is safe: files already loaded for a run are skipped, and a block of files is replaced atomically.
-A block is rebuilt whole from the input, so if a block already has loaded files that aren't in the input, `ingest` stops
-before changing anything and lists those blocks; ingest a folder that holds every file of the block. Duplicate files for
-the same run, parameter and lead time (for example a second copy in a subfolder) are also refused before changing anything.
+Re-running is safe: files already loaded for a run are skipped, and each file's tiles are replaced atomically
+(so incremental file-by-file ingest works as leads arrive). Duplicate files for
+the same run, parameter and lead time (for example a second copy in a subfolder) are refused before changing anything.
 `verify` (options `--coverage`, `--files`, `--max-lead`, `--params`) reads stored tiles and compares every value with the original file,
 applying the same `Ingest:MaxLeadHours` and `Ingest:Parameters` filters as `ingest`.
 Exit code 3 if any value is not identical (NaN must stay NaN), a field has missing tiles, or a file's run is not
@@ -79,13 +78,13 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 * **Lookup tables (EF Core):** `dataset`, `grid`, `tile_scheme`, `coverage`, `parameter`, `model_run`,
   `ingested_file`. Parameters register themselves from file metadata the first time they are seen (safe when two
   ingests see a new parameter at once).
-* **Values (`tile`, binary COPY):** one row per parameter × run × 16×16-cell tile × time block, holding every level.
-  A block is a fixed 6-hour window of lead time; `lead_minutes` lists the leads present. `data` holds the float32
-  values exactly as read (little-endian, 4 bytes each, in `bytea`), NaN and ±Infinity included, in
-  `[lead][level][y][x]` order. Read them with `TileScheme.ValueIndex` and `TileData.Values` in C#, or with the SQL
-  functions `tile_value(data, index)` and `tile_values(data)`. See
+* **Values (`tile`, binary COPY):** one row per parameter × run × forecast lead (`lead_minutes`) × 32×32-cell tile,
+  holding every level. `data` holds the float32 values exactly as read (little-endian, 4 bytes each, in `bytea`), NaN
+  and ±Infinity included, in `[level][y][x]` order. Read them with `TileScheme.ValueIndex` and `TileData.Values` in C#,
+  or with the SQL functions `tile_value(data, index)` and `tile_values(data)`. See
   [docs/tile-storage-explained.md](docs/tile-storage-explained.md). One partition per day of
-  `reference_time` (drop a partition to delete old data), each with lz4 compression on `data`, created on first use
+  `reference_time` (drop a partition to delete old data), each with lz4 compression on `data` (every 32×32 tile is
+  ≥ 4 KB, above PostgreSQL's 2 KB TOAST threshold), created on first use
   under an advisory lock so several ingests can start on the same day. No foreign keys:
   the ingester owns the ids, so delete a run's tiles explicitly.
 * **Wind** is stored directly as the source `wind_speed_*` and `wind_direction_*` fields (exact float32, no

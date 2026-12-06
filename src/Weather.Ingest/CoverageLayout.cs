@@ -19,7 +19,7 @@ public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGr
             ?? throw new InvalidOperationException($"No coverage named '{coverageName}' for {DefaultDatasetCode}.");
         var g = dataset.Grid;
         var grid = new GlobalGrid(g.Code, g.LongitudeCount, g.LatitudeCount, g.OriginLongitude, g.OriginLatitude, g.LongitudeStep, g.LatitudeStep);
-        var scheme = new TileScheme(schemeRow.TileWidth, schemeRow.TileHeight, schemeRow.BlockHours);
+        var scheme = new TileScheme(schemeRow.TileWidth, schemeRow.TileHeight);
         var range = scheme.AlignToTiles(grid.RangeFor(new BoundingBox(coverage.MinLatitude, coverage.MaxLatitude, coverage.MinLongitude, coverage.MaxLongitude)), grid);
         return new CoverageLayout(dataset, coverage, grid, scheme, range);
     }

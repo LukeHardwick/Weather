@@ -4,15 +4,15 @@ using System.Runtime.InteropServices;
 namespace Weather.Core;
 
 /// <summary>
-/// One tile's values as little-endian float32 bytes, exactly as read from the source files (NaN and ±Infinity
-/// included). Order is [lead][level][y][x]; see <see cref="TileScheme.ValueIndex"/> and <see cref="TileData"/>.
+/// One tile's values as little-endian float32 bytes, exactly as read from the source file (NaN and ±Infinity
+/// included). Order is [level][y][x]; see <see cref="TileScheme.ValueIndex"/> and <see cref="TileData"/>.
 /// <see cref="Data"/> slices a pooled buffer owned by its <see cref="TileBatch"/> and is valid only while that
 /// batch has not been disposed.
 /// </summary>
-public readonly record struct BuiltTile(int TileY, int TileX, int[] LeadMinutes, int LevelCount, ReadOnlyMemory<byte> Data);
+public readonly record struct BuiltTile(int TileY, int TileX, int LevelCount, ReadOnlyMemory<byte> Data);
 
 /// <summary>
-/// All tiles built for one parameter and time block, backed by one or more pooled byte slabs (review item P2).
+/// All tiles built for one file (parameter and lead time), backed by one or more pooled byte slabs (review item P2).
 /// Dispose after writing to return every slab to <see cref="ArrayPool{T}.Shared"/>.
 /// </summary>
 public sealed class TileBatch : IDisposable
@@ -84,21 +84,20 @@ public sealed class TileBatch : IDisposable
     }
 }
 
-/// <summary>Cuts cropped fields (one per lead time, same area) into pooled tiles.</summary>
+/// <summary>Cuts a cropped field (all levels, one lead time) into pooled tiles.</summary>
 public static class TileBuilder
 {
-    // Cap each rented slab at 64 MiB so large coverages (e.g. World pressure blocks, ~4.4 GB) never overflow int
-    // or exceed ArrayPool<byte>.Shared's 1 GiB bucket limit while MissionLand (~58.5 MiB) still fits in one slab.
+    // Cap each rented slab at 64 MiB so large coverages (e.g. World pressure fields, ~728 MiB) never overflow int
+    // or exceed ArrayPool<byte>.Shared's 1 GiB bucket limit while MissionLand (~12 MiB) still fits in one slab.
     internal const int DefaultMaxSlabBytes = 64 * 1024 * 1024;
 
-    /// <param name="scheme">Tile size and time-block length.</param>
+    /// <param name="scheme">Tile dimensions.</param>
     /// <param name="range">The crop, aligned to whole tiles.</param>
-    /// <param name="leadMinutes">Lead time, in minutes, of each entry in <paramref name="leads"/>.</param>
-    /// <param name="leads">One <see cref="FieldSlab"/> per lead time.</param>
-    public static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<FieldSlab> leads) =>
-        Build(scheme, range, leadMinutes, leads, DefaultMaxSlabBytes);
+    /// <param name="slab">Decoded field values for one lead time (all levels).</param>
+    public static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab) =>
+        Build(scheme, range, slab, DefaultMaxSlabBytes);
 
-    internal static TileBatch Build(TileScheme scheme, CellRange range, int[] leadMinutes, IReadOnlyList<FieldSlab> leads, int maxSlabBytes)
+    internal static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab, int maxSlabBytes)
     {
         TileData.EnsureLittleEndian();
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSlabBytes);
@@ -114,13 +113,8 @@ public static class TileBuilder
             throw new ArgumentOutOfRangeException(nameof(range), "Cell range must not have negative dimensions.");
         }
 
-        var nLeads = leads.Count;
-        if (leadMinutes.Length != nLeads)
-        {
-            throw new ArgumentException($"Expected {nLeads} lead minute entries, got {leadMinutes.Length}.", nameof(leadMinutes));
-        }
-
-        if (range.Rows == 0 || range.Cols == 0 || nLeads == 0)
+        var nLevels = slab.LevelCount;
+        if (range.Rows == 0 || range.Cols == 0 || nLevels == 0)
         {
             return new TileBatch([], []);
         }
@@ -132,29 +126,10 @@ public static class TileBuilder
             throw new ArgumentException("Cell range must be non-negative and aligned to whole tiles.", nameof(range));
         }
 
-        var nLevels = leads[0].LevelCount;
-        if (nLevels == 0)
-        {
-            return new TileBatch([], []);
-        }
-
         var expectedCells = checked(range.Rows * range.Cols);
-        for (var l = 0; l < nLeads; l++)
+        if (slab.CellsPerLevel != expectedCells)
         {
-            var leadLevels = leads[l].LevelCount;
-            if (leadLevels != nLevels)
-            {
-                throw new ArgumentException($"Lead {l} has {leadLevels} levels, expected {nLevels}.", nameof(leads));
-            }
-
-            for (var k = 0; k < nLevels; k++)
-            {
-                var levelLen = leads[l].LevelSpan(k).Length;
-                if (levelLen != expectedCells)
-                {
-                    throw new ArgumentException($"Lead {l} level {k} has {levelLen} cells, expected {expectedCells}.", nameof(leads));
-                }
-            }
+            throw new ArgumentException($"Slab has {slab.CellsPerLevel} cells per level, expected {expectedCells}.", nameof(slab));
         }
 
         var ty0 = range.I0 / tny;
@@ -162,7 +137,7 @@ public static class TileBuilder
         var tx0 = range.J0 / tnx;
         var tx1 = range.J1 / tnx;
         var tileCount = checked((ty1 - ty0 + 1) * (tx1 - tx0 + 1));
-        var tileBytes = checked(nLeads * nLevels * tny * tnx * sizeof(float));
+        var tileBytes = checked(nLevels * tny * tnx * sizeof(float));
 
         var tiles = new BuiltTile[tileCount];
         var tilesPerSlab = Math.Max(1, maxSlabBytes / tileBytes);
@@ -185,24 +160,21 @@ public static class TileBuilder
                 {
                     var r0 = ty * tny - range.I0;
                     var c0 = tx * tnx - range.J0;
-                    var slab = slabs[idx / tilesPerSlab];
+                    var buf = slabs[idx / tilesPerSlab];
                     var offset = (idx % tilesPerSlab) * tileBytes;
-                    var values = MemoryMarshal.Cast<byte, float>(slab.AsSpan(offset, tileBytes));
+                    var values = MemoryMarshal.Cast<byte, float>(buf.AsSpan(offset, tileBytes));
                     var n = 0;
-                    for (var l = 0; l < nLeads; l++)
+                    for (var k = 0; k < nLevels; k++)
                     {
-                        for (var k = 0; k < nLevels; k++)
+                        var level = slab.LevelSpan(k);
+                        for (var y = 0; y < tny; y++)
                         {
-                            var level = leads[l].LevelSpan(k);
-                            for (var y = 0; y < tny; y++)
-                            {
-                                level.Slice((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
-                                n += tnx;
-                            }
+                            level.Slice((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
+                            n += tnx;
                         }
                     }
 
-                    tiles[idx] = new BuiltTile(ty, tx, leadMinutes, nLevels, slab.AsMemory(offset, tileBytes));
+                    tiles[idx] = new BuiltTile(ty, tx, nLevels, buf.AsMemory(offset, tileBytes));
                     idx++;
                 }
             }
@@ -225,7 +197,7 @@ public static class TileBuilder
 }
 
 /// <summary>
-/// Reads a tile's data: little-endian IEEE 754 float32 values, 4 bytes each, in [lead][level][y][x] order.
+/// Reads a tile's data: little-endian IEEE 754 float32 values, 4 bytes each, in [level][y][x] order.
 /// In SQL, use tile_value(data, index) or tile_values(data) (created by the migrations).
 /// </summary>
 public static class TileData

@@ -10,19 +10,18 @@ using Weather.Ingest;
 namespace Weather.Benchmarks;
 
 /// <summary>
-/// Measures peak memory, total allocations, CPU time, and GC counts across concurrent MissionLand pressure blocks
+/// Measures peak memory, total allocations, CPU time, and GC counts across concurrent MissionLand pressure files
 /// without requiring a live PostgreSQL server.
-///   legacy  - mirrors pre-P10/P2/P9 ProcessBlockAsync: shared 64 MB chunk cache, unpooled float[][] slabs,
-///             per-tile byte[], single file open per slab.
-///   current - per-level 4 MB chunk cache, pooled FieldSlab, pooled TileBatch, slabs disposed before DB await.
+///   legacy  - mirrors pre-P10/P2/P9: shared 64 MB chunk cache, unpooled float[][] slabs, per-tile byte[], FileStream reads.
+///   current - mmap reads, per-level 4 MB chunk cache, pooled FieldSlab, pooled TileBatch, slab disposed before DB await.
 /// Run once per process so peak RSS belongs to one mode:
 ///   dotnet run -c Release --project benchmarks/Weather.Benchmarks -- memory-profile current
 /// </summary>
 internal static class BlockMemoryProfile
 {
-    private const int Blocks = 16;
+    private const int Files = 48;
     private const int Concurrency = 4;
-    private const int SimulatedDbWriteMs = 200;
+    private const int SimulatedDbWriteMs = 50;
 
     public static async Task<int> RunAsync(string mode)
     {
@@ -39,16 +38,13 @@ internal static class BlockMemoryProfile
         var range = scheme.AlignToTiles(grid.RangeFor(BoundingBox.MissionLand), grid);
 
         var refTime = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
-        var work = Enumerable.Range(0, Blocks)
-            .Select(b =>
+        var work = Enumerable.Range(0, Files)
+            .Select(i =>
             {
-                var isDir = (b & 1) == 1;
+                var isDir = (i & 1) == 1;
                 var code = isDir ? "wind_direction_on_pressure_levels" : "wind_speed_on_pressure_levels";
                 var path = isDir ? windDirFile : tempFile;
-                var leads = Enumerable.Range(0, 6)
-                    .Select(h => new MetOfficeFileName(path, refTime.AddHours(h), h * 60, code))
-                    .ToList();
-                return new WorkItem(code, b, leads);
+                return new MetOfficeFileName(path, refTime, (i / 2) * 60, code);
             })
             .ToList();
         var paramIds = new Dictionary<string, short>
@@ -58,7 +54,6 @@ internal static class BlockMemoryProfile
         };
 
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
-        using var reads = new SemaphoreSlim(Concurrency);
         using var sampler = new PeakMemorySampler();
         var proc = Process.GetCurrentProcess();
         var userBefore = proc.UserProcessorTime;
@@ -68,11 +63,11 @@ internal static class BlockMemoryProfile
         var wall = Stopwatch.StartNew();
 
         long tilesBuilt = 0;
-        await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = Concurrency }, async (item, ct) =>
+        await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = Concurrency }, async (file, ct) =>
         {
             var count = mode == "current"
-                ? await RunCurrentBlockAsync(item, paramIds, range, scheme, reads, ct)
-                : await RunLegacyBlockAsync(item, paramIds, range, scheme, reads, ct);
+                ? await RunCurrentFileAsync(file, paramIds, range, scheme, ct)
+                : await RunLegacyFileAsync(file, paramIds, range, scheme, ct);
             Interlocked.Add(ref tilesBuilt, count);
         });
 
@@ -80,7 +75,7 @@ internal static class BlockMemoryProfile
         var userCpu = proc.UserProcessorTime - userBefore;
         var sysCpu = proc.PrivilegedProcessorTime - sysBefore;
         Console.WriteLine($"""
-            mode={mode} blocks={Blocks} concurrency={Concurrency} tiles={tilesBuilt:N0} wall={wall.Elapsed.TotalSeconds:F2}s
+            mode={mode} files={Files} concurrency={Concurrency} tiles={tilesBuilt:N0} wall={wall.Elapsed.TotalSeconds:F2}s
             cpu={(userCpu + sysCpu).TotalSeconds:F2}s (user={userCpu.TotalSeconds:F2}s sys={sysCpu.TotalSeconds:F2}s)
             peak working set={sampler.PeakWorkingSetBytes / 1e6:F0} MB  peak managed heap={sampler.PeakManagedBytes / 1e6:F0} MB
             allocated={(GC.GetTotalAllocatedBytes(precise: true) - allocatedBefore) / 1e9:F2} GB
@@ -89,57 +84,39 @@ internal static class BlockMemoryProfile
         return 0;
     }
 
-    private static async Task<int> RunCurrentBlockAsync(
-        WorkItem item,
+    private static async Task<int> RunCurrentFileAsync(
+        MetOfficeFileName file,
         Dictionary<string, short> paramIds,
         CellRange range,
         TileScheme scheme,
-        SemaphoreSlim reads,
         CancellationToken ct)
     {
-        using var encoded = await Ingester.ReadAndEncodeBlockAsync(item, paramIds, range, scheme, reads, ct);
+        using var encoded = await Task.Run(() => Ingester.ReadAndEncodeFile(file, paramIds, range, scheme), ct);
         await Task.Delay(SimulatedDbWriteMs, ct);
         return encoded.TileCount;
     }
 
-    private static async Task<int> RunLegacyBlockAsync(
-        WorkItem item,
+    private static async Task<int> RunLegacyFileAsync(
+        MetOfficeFileName file,
         Dictionary<string, short> paramIds,
         CellRange range,
         TileScheme scheme,
-        SemaphoreSlim reads,
         CancellationToken ct)
     {
-        // Mirrors pre-P10/P2/P9 ProcessBlockAsync in Release mode (no artificial GC.KeepAlive).
-        var slabs = await Task.WhenAll(item.Leads.Select(async f =>
-        {
-            await reads.WaitAsync(ct);
-            try
-            {
-                return await Task.Run(() => ReadLegacySlab(f.Path, range), ct);
-            }
-            finally
-            {
-                reads.Release();
-            }
-        }));
-
-        var leadMinutes = item.Leads.Select(l => l.LeadMinutes).ToArray();
-        var leadsData = slabs.ToList();
-        var paramId = paramIds[item.ParameterCode];
+        var slab = await Task.Run(() => ReadLegacySlab(file.Path, range), ct);
+        var paramId = paramIds[file.ParameterCode];
         var rows = new List<Tile>();
-        foreach (var (ty, tx, data) in BuildLegacyTiles(scheme, range, leadsData))
+        foreach (var (ty, tx, data) in BuildLegacyTiles(scheme, range, slab))
         {
             rows.Add(new Tile
             {
-                ReferenceTime = item.Leads[0].ReferenceTime,
+                ReferenceTime = file.ReferenceTime,
                 RunId = 1,
                 ParameterId = paramId,
-                Block = (short)item.Block,
+                LeadMinutes = (short)file.LeadMinutes,
                 TileY = (short)ty,
                 TileX = (short)tx,
-                LeadMinutes = leadMinutes,
-                LevelCount = (short)leadsData[0].Length,
+                LevelCount = (short)slab.Length,
                 Data = data
             });
         }
@@ -168,9 +145,9 @@ internal static class BlockMemoryProfile
         return values;
     }
 
-    private static List<(int TileY, int TileX, byte[] Data)> BuildLegacyTiles(TileScheme scheme, CellRange range, List<float[][]> leads)
+    private static List<(int TileY, int TileX, byte[] Data)> BuildLegacyTiles(TileScheme scheme, CellRange range, float[][] slab)
     {
-        var nLevels = leads[0].Length;
+        var nLevels = slab.Length;
         var tny = scheme.TileHeight;
         var tnx = scheme.TileWidth;
         var tiles = new List<(int, int, byte[])>();
@@ -180,19 +157,16 @@ internal static class BlockMemoryProfile
             {
                 var r0 = ty * tny - range.I0;
                 var c0 = tx * tnx - range.J0;
-                var data = new byte[leads.Count * nLevels * tny * tnx * sizeof(float)];
+                var data = new byte[nLevels * tny * tnx * sizeof(float)];
                 var values = MemoryMarshal.Cast<byte, float>(data.AsSpan());
                 var n = 0;
-                for (var l = 0; l < leads.Count; l++)
+                for (var k = 0; k < nLevels; k++)
                 {
-                    for (var k = 0; k < nLevels; k++)
+                    var level = slab[k];
+                    for (var y = 0; y < tny; y++)
                     {
-                        var level = leads[l][k];
-                        for (var y = 0; y < tny; y++)
-                        {
-                            level.AsSpan((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
-                            n += tnx;
-                        }
+                        level.AsSpan((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
+                        n += tnx;
                     }
                 }
 

@@ -20,8 +20,7 @@ public sealed class TileSchemeConfiguration : IEntityTypeConfiguration<TileSchem
             Id = 1,
             GridId = 1,
             TileWidth = ts.TileWidth,
-            TileHeight = ts.TileHeight,
-            BlockHours = ts.BlockHours
+            TileHeight = ts.TileHeight
         });
     }
 }

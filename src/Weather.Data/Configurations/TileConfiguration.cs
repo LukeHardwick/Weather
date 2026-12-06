@@ -11,9 +11,9 @@ public sealed class TileConfiguration : IEntityTypeConfiguration<Tile>
         // which EF Core migrations cannot express declaratively. It is created in the dedicated SQL-only
         // AddTilePartitioning migration and excluded from EF-generated table migrations here.
         // Key puts run_id first (review item D10): inside a daily partition run_id determines reference_time,
-        // so both the block DELETE and lookups by run use the leading prefix. Readers still filter by
+        // so both per-file DELETEs and lookups by run use the leading prefix. Readers still filter by
         // reference_time to prune partitions.
         builder.ToTable("tile", t => t.ExcludeFromMigrations());
-        builder.HasKey(x => new { x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX, x.ReferenceTime });
+        builder.HasKey(x => new { x.RunId, x.ParameterId, x.LeadMinutes, x.TileY, x.TileX, x.ReferenceTime });
     }
 }

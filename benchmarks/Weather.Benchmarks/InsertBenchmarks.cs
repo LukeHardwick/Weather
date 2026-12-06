@@ -104,10 +104,9 @@ public sealed class BenchTile
     public DateTime ReferenceTime { get; set; }
     public int RunId { get; set; }
     public short ParameterId { get; set; }
-    public short Block { get; set; }
+    public short LeadMinutes { get; set; }
     public short TileY { get; set; }
     public short TileX { get; set; }
-    public int[] LeadMinutes { get; set; } = [];
     public short LevelCount { get; set; }
     public byte[] Data { get; set; } = [];
 }
@@ -137,7 +136,7 @@ public sealed class BenchDbContext(DbContextOptions<BenchDbContext> options) : D
         modelBuilder.Entity<BenchTile>(e =>
         {
             e.ToTable("bench_tile");
-            e.HasKey(x => new { x.RunId, x.ParameterId, x.Block, x.TileY, x.TileX, x.ReferenceTime });
+            e.HasKey(x => new { x.RunId, x.ParameterId, x.LeadMinutes, x.TileY, x.TileX, x.ReferenceTime });
         });
         modelBuilder.Entity<BenchValue>(e =>
         {
@@ -176,17 +175,16 @@ internal static class BenchData
     public static async Task<ulong> CopyTilesAsync(NpgsqlConnection conn, string table, IEnumerable<BenchTile> rows, CancellationToken ct = default)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            $"COPY {table} (reference_time, run_id, parameter_id, block, tile_y, tile_x, lead_minutes, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+            $"COPY {table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
         foreach (var t in rows)
         {
             await importer.StartRowAsync(ct);
             await importer.WriteAsync(t.ReferenceTime, NpgsqlDbType.TimestampTz, ct);
             await importer.WriteAsync(t.RunId, NpgsqlDbType.Integer, ct);
             await importer.WriteAsync(t.ParameterId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(t.Block, NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.TileY, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.TileX, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Array | NpgsqlDbType.Integer, ct);
             await importer.WriteAsync(t.LevelCount, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.Data, NpgsqlDbType.Bytea, ct);
         }
@@ -227,10 +225,9 @@ internal static class BenchData
         ReferenceTime = t.ReferenceTime,
         RunId = t.RunId,
         ParameterId = t.ParameterId,
-        Block = t.Block,
+        LeadMinutes = t.LeadMinutes,
         TileY = t.TileY,
         TileX = t.TileX,
-        LeadMinutes = t.LeadMinutes,
         LevelCount = t.LevelCount,
         Data = t.Data
     };
@@ -251,10 +248,9 @@ internal static class BenchData
                 ReferenceTime = t.ReferenceTime,
                 RunId = t.RunId,
                 ParameterId = t.ParameterId,
-                Block = t.Block,
+                LeadMinutes = t.LeadMinutes,
                 TileY = t.TileY,
                 TileX = t.TileX,
-                LeadMinutes = t.LeadMinutes,
                 LevelCount = t.LevelCount,
                 Data = t.Data
             })
@@ -267,28 +263,25 @@ internal static class BenchData
     {
         var scheme = TileScheme.Default;
         var rows = new List<BenchValue>(count);
-        foreach (var t in LoadTiles(parameterCode).OrderBy(t => t.Block).ThenBy(t => t.TileY).ThenBy(t => t.TileX))
+        foreach (var t in LoadTiles(parameterCode).OrderBy(t => t.LeadMinutes).ThenBy(t => t.TileY).ThenBy(t => t.TileX))
         {
             var values = TileData.Values(t.Data);
-            for (var l = 0; l < t.LeadMinutes.Length; l++)
+            for (var y = 0; y < scheme.TileHeight; y++)
             {
-                for (var y = 0; y < scheme.TileHeight; y++)
+                for (var x = 0; x < scheme.TileWidth; x++)
                 {
-                    for (var x = 0; x < scheme.TileWidth; x++)
+                    rows.Add(new BenchValue
                     {
-                        rows.Add(new BenchValue
-                        {
-                            RunId = t.RunId,
-                            ParameterId = t.ParameterId,
-                            LeadHour = (short)(t.LeadMinutes[l] / 60),
-                            LatitudeIndex = (short)(t.TileY * scheme.TileHeight + y),
-                            LongitudeIndex = (short)(t.TileX * scheme.TileWidth + x),
-                            Value = values[(l * scheme.TileHeight + y) * scheme.TileWidth + x]
-                        });
-                        if (rows.Count == count)
-                        {
-                            return rows;
-                        }
+                        RunId = t.RunId,
+                        ParameterId = t.ParameterId,
+                        LeadHour = (short)(t.LeadMinutes / 60),
+                        LatitudeIndex = (short)(t.TileY * scheme.TileHeight + y),
+                        LongitudeIndex = (short)(t.TileX * scheme.TileWidth + x),
+                        Value = values[y * scheme.TileWidth + x]
+                    });
+                    if (rows.Count == count)
+                    {
+                        return rows;
                     }
                 }
             }

@@ -21,10 +21,10 @@ internal static class TileFormat
         DROP TABLE IF EXISTS {Table};
         CREATE TABLE {Table} (
             reference_time timestamptz NOT NULL, run_id integer NOT NULL, parameter_id smallint NOT NULL,
-            block smallint NOT NULL, tile_y smallint NOT NULL, tile_x smallint NOT NULL,
-            lead_minutes integer[] NOT NULL, level_count smallint NOT NULL,
+            lead_minutes smallint NOT NULL, tile_y smallint NOT NULL, tile_x smallint NOT NULL,
+            level_count smallint NOT NULL,
             data {(format == "bytea" ? "bytea" : "real[]")} NOT NULL,
-            PRIMARY KEY (run_id, parameter_id, block, tile_y, tile_x, reference_time));
+            PRIMARY KEY (run_id, parameter_id, lead_minutes, tile_y, tile_x, reference_time));
         ALTER TABLE {Table} ALTER COLUMN data SET COMPRESSION lz4;
         """);
 
@@ -35,7 +35,7 @@ internal static class TileFormat
     public static async Task CopyAsync(NpgsqlConnection conn, string format, List<BenchTile> rows, List<float[]> floats)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            $"COPY {Table} (reference_time, run_id, parameter_id, block, tile_y, tile_x, lead_minutes, level_count, data) FROM STDIN (FORMAT BINARY)");
+            $"COPY {Table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)");
         for (var i = 0; i < rows.Count; i++)
         {
             var t = rows[i];
@@ -43,10 +43,9 @@ internal static class TileFormat
             await importer.WriteAsync(t.ReferenceTime, NpgsqlDbType.TimestampTz);
             await importer.WriteAsync(t.RunId, NpgsqlDbType.Integer);
             await importer.WriteAsync(t.ParameterId, NpgsqlDbType.Smallint);
-            await importer.WriteAsync(t.Block, NpgsqlDbType.Smallint);
+            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.TileY, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.TileX, NpgsqlDbType.Smallint);
-            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Array | NpgsqlDbType.Integer);
             await importer.WriteAsync(t.LevelCount, NpgsqlDbType.Smallint);
             if (format == "bytea")
             {

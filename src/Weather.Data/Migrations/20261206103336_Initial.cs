@@ -66,8 +66,7 @@ namespace Weather.Data.Migrations
                         .Annotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn),
                     grid_id = table.Column<short>(type: "smallint", nullable: false),
                     tile_width = table.Column<int>(type: "integer", nullable: false),
-                    tile_height = table.Column<int>(type: "integer", nullable: false),
-                    block_hours = table.Column<int>(type: "integer", nullable: false)
+                    tile_height = table.Column<int>(type: "integer", nullable: false)
                 },
                 constraints: table =>
                 {
@@ -197,8 +196,8 @@ namespace Weather.Data.Migrations
 
             migrationBuilder.InsertData(
                 table: "tile_scheme",
-                columns: new[] { "id", "block_hours", "grid_id", "tile_height", "tile_width" },
-                values: new object[] { (short)1, 6, (short)1, 16, 16 });
+                columns: new[] { "id", "grid_id", "tile_height", "tile_width" },
+                values: new object[] { (short)1, (short)1, 32, 32 });
 
             migrationBuilder.InsertData(
                 table: "coverage",

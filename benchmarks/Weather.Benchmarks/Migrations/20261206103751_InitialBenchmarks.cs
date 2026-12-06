@@ -19,16 +19,15 @@ namespace Weather.Benchmarks.Migrations
                     reference_time = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     run_id = table.Column<int>(type: "integer", nullable: false),
                     parameter_id = table.Column<short>(type: "smallint", nullable: false),
-                    block = table.Column<short>(type: "smallint", nullable: false),
+                    lead_minutes = table.Column<short>(type: "smallint", nullable: false),
                     tile_y = table.Column<short>(type: "smallint", nullable: false),
                     tile_x = table.Column<short>(type: "smallint", nullable: false),
-                    lead_minutes = table.Column<int[]>(type: "integer[]", nullable: false),
                     level_count = table.Column<short>(type: "smallint", nullable: false),
                     data = table.Column<byte[]>(type: "bytea", nullable: false)
                 },
                 constraints: table =>
                 {
-                    table.PrimaryKey("pk_bench_tile", x => new { x.run_id, x.parameter_id, x.block, x.tile_y, x.tile_x, x.reference_time });
+                    table.PrimaryKey("pk_bench_tile", x => new { x.run_id, x.parameter_id, x.lead_minutes, x.tile_y, x.tile_x, x.reference_time });
                 });
 
             migrationBuilder.CreateTable(
