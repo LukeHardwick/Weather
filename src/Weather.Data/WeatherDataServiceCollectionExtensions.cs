@@ -1,5 +1,4 @@
 using System.Data.Common;
-using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -59,17 +58,9 @@ public static class WeatherConfiguration
     /// Configuration for tools that run without the generic host (EF Core design time, benchmarks):
     /// user secrets first, then environment variables, which take precedence.
     /// </summary>
-    public static IConfiguration ForTools(Assembly? appSettingsAssembly = null)
-    {
-        var builder = new ConfigurationBuilder();
-        if (appSettingsAssembly is not null)
-        {
-            builder.SetBasePath(Path.GetDirectoryName(appSettingsAssembly.Location)!).AddJsonFile("appsettings.json", optional: true);
-        }
-
-        return builder
+    public static IConfiguration ForTools() =>
+        new ConfigurationBuilder()
             .AddUserSecrets(typeof(WeatherConfiguration).Assembly, optional: true)
             .AddEnvironmentVariables()
             .Build();
-    }
 }

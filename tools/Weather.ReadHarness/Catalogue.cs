@@ -52,8 +52,22 @@ public sealed class Catalogue(CoverageLayout layout, IReadOnlyDictionary<string,
     /// <summary>The nearest cell centre to a lat/lon, if it lies inside the stored coverage.</summary>
     public bool TryCell(double lat, double lon, out Cell cell)
     {
+        if (!double.IsFinite(lat) || !double.IsFinite(lon))
+        {
+            cell = default;
+            return false;
+        }
+
         var (fi, fj) = Layout.Grid.Fractional(lat, lon);
-        cell = new Cell((int)Math.Round(fi), (int)Math.Round(fj));
+        if (fi is < -0.5 or > double.MaxValue || fi > Layout.Grid.LatitudeCount - 0.5)
+        {
+            cell = default;
+            return false;
+        }
+
+        var i = Math.Clamp((int)Math.Round(fi), 0, Layout.Grid.LatitudeCount - 1);
+        var j = Math.Clamp((int)Math.Round(fj), 0, Layout.Grid.LongitudeCount - 1);
+        cell = new Cell(i, j);
         var r = Layout.Range;
         return cell.I >= r.I0 && cell.I <= r.I1 && cell.J >= r.J0 && cell.J <= r.J1;
     }

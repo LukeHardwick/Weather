@@ -20,16 +20,17 @@ public sealed partial record MetOfficeFileName(string Path, DateTime ValidTime, 
     public static MetOfficeFileName? TryParse(string path)
     {
         var m = Pattern().Match(System.IO.Path.GetFileName(path));
-        if (!m.Success)
+        if (!m.Success
+            || !DateTime.TryParseExact(m.Groups["valid"].Value, "yyyyMMdd'T'HHmm'Z'", CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var valid)
+            || !int.TryParse(m.Groups["h"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
+            || !int.TryParse(m.Groups["m"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes)
+            || hours > (int.MaxValue - minutes) / 60)
         {
             return null;
         }
 
-        return new MetOfficeFileName(
-            path,
-            ParseTime(m.Groups["valid"].Value),
-            int.Parse(m.Groups["h"].Value, CultureInfo.InvariantCulture) * 60 + int.Parse(m.Groups["m"].Value, CultureInfo.InvariantCulture),
-            m.Groups["param"].Value);
+        return new MetOfficeFileName(path, valid, hours * 60 + minutes, m.Groups["param"].Value);
     }
 
     public static DateTime ParseTime(string s) =>

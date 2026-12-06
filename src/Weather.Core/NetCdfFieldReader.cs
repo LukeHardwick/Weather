@@ -34,7 +34,7 @@ public sealed record FieldInfo(
 
 /// <summary>
 /// A cropped block of one field backed by a single pooled float buffer.
-/// <see cref="LevelSpan"/> and <see cref="Level"/> return [row * Cols + col] floats for a level.
+/// <see cref="LevelSpan"/> returns [row * Cols + col] floats for a level.
 /// Dispose to return the buffer to <see cref="ArrayPool{T}.Shared"/>.
 /// </summary>
 public sealed class FieldSlab : IDisposable
@@ -56,12 +56,6 @@ public sealed class FieldSlab : IDisposable
     public int CellsPerLevel { get; }
 
     public Span<float> LevelSpan(int level) => GetBuffer(level).AsSpan(level * CellsPerLevel, CellsPerLevel);
-
-    /// <summary>
-    /// Returns a <see cref="Memory{T}"/> view over level <paramref name="level"/>'s values.
-    /// The returned view is backed by a pooled array and is valid only while this <see cref="FieldSlab"/> is undisposed.
-    /// </summary>
-    public Memory<float> Level(int level) => GetBuffer(level).AsMemory(level * CellsPerLevel, CellsPerLevel);
 
     public void Dispose()
     {
@@ -184,29 +178,14 @@ public static class NetCdfFieldReader
         var buffer = ArrayPool<float>.Shared.Rent(totalFloats);
         try
         {
-            // PureHDF's default chunk cache (~1 MB) holds ~16 of these files' 128x128 float chunks, but one row of
-            // the global grid spans 20 chunks, so a large selection decompresses the same chunks again and again
-            // (whole-world field: ~6.5 s). Sharing one 64 MB cache across all 37 levels kept every level's chunks
-            // alive until the whole file finished and promoted them into Gen2 (review item P10).
-            // A 4 MB cache holds ~64 chunks (3x one global row band); using a fresh cache per level when chunks do
-            // not span levels drops each level's chunks immediately instead of retaining them across the file.
-            // If a dataset's chunks span multiple levels, keep a 64 MB shared cache so cross-level chunks don't thrash.
+            // A 4 MB chunk cache holds ~64 128x128 float chunks (~3x one global row band); using a fresh cache
+            // per level drops each level's chunks immediately instead of promoting them into Gen2 (review item P10).
             const int PerLevelCacheSlots = 251;
             const ulong PerLevelCacheBytes = 4 * 1024 * 1024;
-            const int SharedCacheSlots = 4099;
-            const ulong SharedCacheBytes = 64 * 1024 * 1024;
-
-            var chunksSpanLevels = info.LevelType != LevelType.SingleLevel
-                && dataset.Layout.Chunks is { Length: > 0 } chunks
-                && chunks[0] > 1;
-            H5DatasetAccess? sharedAccess = chunksSpanLevels
-                ? new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(SharedCacheSlots, SharedCacheBytes))
-                : null;
 
             for (var k = 0; k < nLevels; k++)
             {
-                var access = sharedAccess
-                    ?? new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(PerLevelCacheSlots, PerLevelCacheBytes));
+                var access = new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(PerLevelCacheSlots, PerLevelCacheBytes));
                 Selection selection = info.LevelType == LevelType.SingleLevel
                     ? new HyperslabSelection(2, [(ulong)range.I0, (ulong)range.J0], [(ulong)range.Rows, (ulong)range.Cols])
                     : new HyperslabSelection(3, [(ulong)k, (ulong)range.I0, (ulong)range.J0], [1, (ulong)range.Rows, (ulong)range.Cols]);
@@ -247,8 +226,20 @@ public sealed class NetCdfFile : IDisposable
 
     public void Dispose()
     {
-        _file.Dispose();
-        _accessor.Dispose();
-        _mmf.Dispose();
+        try
+        {
+            _file.Dispose();
+        }
+        finally
+        {
+            try
+            {
+                _accessor.Dispose();
+            }
+            finally
+            {
+                _mmf.Dispose();
+            }
+        }
     }
 }

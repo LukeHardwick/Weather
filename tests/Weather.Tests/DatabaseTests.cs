@@ -65,12 +65,10 @@ public sealed class PartitionTests : IAsyncLifetime
         float[] fieldA = [1.25f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, -0f, 42.5f, 7f, 8f, 9f, 10f, 11f, 12f];
         float[] fieldB = [-10f, -20f, -30f, -40f, -50f, -60f, -70f, -80f, -90f, -100f, -110f, -120f];
 
-        // maxSlabBytes = 32 forces 3 tiles of 16 bytes across 2 slabs (2 + 1), exercising non-zero slices and multiple slabs.
         using var slabA = TestSlabs.Make(range, fieldA);
         using var slabB = TestSlabs.Make(range, fieldB);
-        using var batchA = TileBuilder.Build(scheme, range, slabA, maxSlabBytes: 32);
-        using var batchB = TileBuilder.Build(scheme, range, slabB, maxSlabBytes: 32);
-        Assert.Equal(2, batchA.SlabCount);
+        using var batchA = TileBuilder.Build(scheme, range, slabA);
+        using var batchB = TileBuilder.Build(scheme, range, slabB);
 
         var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         await using var conn = await _dataSource!.OpenConnectionAsync(ct);

@@ -30,6 +30,12 @@ public sealed record GlobalGrid(
     /// <summary>Inclusive index range of cell centres inside a lat/lon box (no date-line wrapping).</summary>
     public CellRange RangeFor(BoundingBox box)
     {
+        if (!double.IsFinite(box.MinLatitude) || !double.IsFinite(box.MaxLatitude)
+            || !double.IsFinite(box.MinLongitude) || !double.IsFinite(box.MaxLongitude))
+        {
+            throw new ArgumentOutOfRangeException(nameof(box), "Bounding box coordinates must be finite.");
+        }
+
         var i0 = (int)Math.Ceiling((box.MinLatitude - OriginLatitude) / LatitudeStep - 1e-9);
         var i1 = (int)Math.Floor((box.MaxLatitude - OriginLatitude) / LatitudeStep + 1e-9);
         var j0 = (int)Math.Ceiling((box.MinLongitude - OriginLongitude) / LongitudeStep - 1e-9);

@@ -127,11 +127,10 @@ public class TileBuilderTests
         slab.Dispose();
         slab.Dispose(); // idempotent
         Assert.Throws<ObjectDisposedException>(() => _ = slab.LevelSpan(0));
-        Assert.Throws<ObjectDisposedException>(() => _ = slab.Level(0));
     }
 
     [Fact]
-    public void TileBuilder_SplitsAcrossMultipleSlabs_AndValidatesArguments()
+    public void TileBuilder_HandlesEmptyRange_AndValidatesArguments()
     {
         var scheme = new TileScheme(2, 2);
         var range = new CellRange(0, 1, 0, 5); // 3 tiles, 16 bytes each
@@ -139,34 +138,18 @@ public class TileBuilderTests
         using var slab = TestSlabs.Make(range, field);
         using var shortSlab = TestSlabs.Make(new CellRange(0, 1, 0, 3), field[..8]);
 
-        // Cap each slab at 32 bytes -> 2 tiles in slab 0 (offsets 0, 16) + 1 tile in slab 1 (offset 0).
-        using var multi = TileBuilder.Build(scheme, range, slab, maxSlabBytes: 32);
-        // Cap below a single tile's size -> still 1 tile per slab (no divide-by-zero).
-        using var undersized = TileBuilder.Build(scheme, range, slab, maxSlabBytes: 8);
         using var single = TileBuilder.Build(scheme, range, slab);
-
-        Assert.Equal(2, multi.SlabCount);
-        Assert.Equal(3, undersized.SlabCount);
-        Assert.Equal(1, single.SlabCount);
-        Assert.Equal(single.TotalDataBytes, multi.TotalDataBytes);
-        for (var i = 0; i < single.Count; i++)
-        {
-            Assert.Equal(single.Tiles[i].TileY, multi.Tiles[i].TileY);
-            Assert.Equal(single.Tiles[i].TileX, multi.Tiles[i].TileX);
-            Assert.Equal(single.Tiles[i].Data.ToArray(), multi.Tiles[i].Data.ToArray());
-            Assert.Equal(single.Tiles[i].Data.ToArray(), undersized.Tiles[i].Data.ToArray());
-        }
+        Assert.Equal(3, single.Count);
+        Assert.Equal(48, single.TotalDataBytes);
 
         // Empty range returns an empty batch without renting slabs.
         var emptyRange = TileBuilder.Build(scheme, new CellRange(0, -1, 0, -1), slab);
         Assert.Equal(0, emptyRange.Count);
-        Assert.Equal(0, emptyRange.SlabCount);
         Assert.Equal(0, emptyRange.TotalDataBytes);
         emptyRange.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = emptyRange.Tiles);
 
-        // Argument validation: bad slab size, mismatched cells, unaligned/inverted range.
-        Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(scheme, range, slab, maxSlabBytes: 0));
+        // Argument validation: mismatched cells, unaligned/inverted range.
         Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(scheme, new CellRange(4, 0, 4, 0), slab));
         Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, new CellRange(1, 2, 0, 5), slab));
         Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, range, shortSlab));
@@ -179,7 +162,20 @@ public class TileBuilderTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() => _ = slab.LevelSpan(-1));
         Assert.Throws<ArgumentOutOfRangeException>(() => _ = slab.LevelSpan(1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = slab.Level(-1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _ = slab.Level(1));
+    }
+
+    [Fact]
+    public void MetOfficeFileName_TryParse_ReturnsNullOnInvalidDateOrOverflow()
+    {
+        Assert.Null(MetOfficeFileName.TryParse("/in/20261399T9999Z-PT0006H00M-temperature_at_screen_level.nc"));
+        Assert.Null(MetOfficeFileName.TryParse("/in/20261202T0000Z-PT9999999999H00M-temperature_at_screen_level.nc"));
+    }
+
+    [Fact]
+    public void GlobalGrid_RangeFor_RejectsNonFiniteCoordinates()
+    {
+        var grid = GlobalGrid.MetOfficeGlobal10km;
+        Assert.Throws<ArgumentOutOfRangeException>(() => grid.RangeFor(new BoundingBox(double.NaN, 10, 0, 10)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => grid.RangeFor(new BoundingBox(0, double.PositiveInfinity, 0, 10)));
     }
 }

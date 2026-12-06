@@ -25,12 +25,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id)
             .ToDictionaryAsync(r => r.ReferenceTime, ct);
 
-        var matching = Ingester.FilterFiles(
-                Directory.EnumerateFiles(inputDir, "*.nc", SearchOption.AllDirectories)
-                    .Select(MetOfficeFileName.TryParse)
-                    .OfType<MetOfficeFileName>(),
-                options.Value)
-            .ToList();
+        var matching = Ingester.DiscoverFiles(inputDir, options.Value);
         var duplicates = Ingester.FindDuplicates(matching);
         if (duplicates.Count > 0)
         {
@@ -79,10 +74,19 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
 
             var range = layout.Range;
             using var original = NetCdfFieldReader.ReadSlab(f.Path, range);
+            var expectedTileBytes = original.LevelCount * scheme.TileHeight * scheme.TileWidth * sizeof(float);
             long compared = 0, mismatches = 0;
             double maxErr = 0;
+            var shapeValid = true;
             foreach (var t in tiles)
             {
+                if (t.LevelCount != original.LevelCount || t.Data.Length != expectedTileBytes)
+                {
+                    LogWrongTileShape(name, t.TileY, t.TileX, t.LevelCount, original.LevelCount, t.Data.Length, expectedTileBytes);
+                    shapeValid = false;
+                    break;
+                }
+
                 var values = TileData.Values(t.Data);
                 for (var k = 0; k < t.LevelCount; k++)
                 {
@@ -113,13 +117,13 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 }
             }
 
-            var ok = mismatches == 0;
+            var ok = shapeValid && mismatches == 0;
             allOk &= ok;
             if (ok)
             {
                 LogMatch(name, compared);
             }
-            else
+            else if (shapeValid)
             {
                 LogMismatch(name, compared, mismatches, maxErr, p.Units);
             }
@@ -147,6 +151,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
 
     [LoggerMessage(Level = LogLevel.Error, Message = "MISSING TILES {File}: {Found} tiles, expected {Expected}")]
     private partial void LogWrongTileCount(string file, int found, int expected);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "BAD TILE SHAPE {File} ({TileY},{TileX}): {Levels} levels ({Bytes} B), expected {ExpectedLevels} ({ExpectedBytes} B)")]
+    private partial void LogWrongTileShape(string file, short tileY, short tileX, short levels, int expectedLevels, int bytes, int expectedBytes);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "OK {File}: {Values:N0} values, all identical")]
     private partial void LogMatch(string file, long values);

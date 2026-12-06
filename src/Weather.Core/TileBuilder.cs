@@ -12,17 +12,17 @@ namespace Weather.Core;
 public readonly record struct BuiltTile(int TileY, int TileX, int LevelCount, ReadOnlyMemory<byte> Data);
 
 /// <summary>
-/// All tiles built for one file (parameter and lead time), backed by one or more pooled byte slabs (review item P2).
-/// Dispose after writing to return every slab to <see cref="ArrayPool{T}.Shared"/>.
+/// All tiles built for one file or band, backed by a single pooled byte buffer (review item P2).
+/// Dispose after writing to return the buffer to <see cref="ArrayPool{T}.Shared"/>.
 /// </summary>
 public sealed class TileBatch : IDisposable
 {
-    private byte[][]? _slabs;
+    private byte[]? _slab;
     private readonly BuiltTile[] _tiles;
 
-    internal TileBatch(byte[][] slabs, BuiltTile[] tiles)
+    internal TileBatch(byte[] slab, BuiltTile[] tiles)
     {
-        _slabs = slabs;
+        _slab = slab;
         _tiles = tiles;
     }
 
@@ -34,7 +34,7 @@ public sealed class TileBatch : IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_slabs is null, this);
+            ObjectDisposedException.ThrowIf(_slab is null, this);
             return _tiles;
         }
     }
@@ -43,7 +43,7 @@ public sealed class TileBatch : IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_slabs is null, this);
+            ObjectDisposedException.ThrowIf(_slab is null, this);
             return _tiles.Length;
         }
     }
@@ -52,34 +52,17 @@ public sealed class TileBatch : IDisposable
     {
         get
         {
-            ObjectDisposedException.ThrowIf(_slabs is null, this);
+            ObjectDisposedException.ThrowIf(_slab is null, this);
             return _tiles.Length == 0 ? 0L : (long)_tiles.Length * _tiles[0].Data.Length;
-        }
-    }
-
-    internal int SlabCount
-    {
-        get
-        {
-            ObjectDisposedException.ThrowIf(_slabs is null, this);
-            return _slabs.Length;
         }
     }
 
     public void Dispose()
     {
-        var slabs = Interlocked.Exchange(ref _slabs, null);
-        if (slabs is null)
+        var slab = Interlocked.Exchange(ref _slab, null);
+        if (slab is { Length: > 0 })
         {
-            return;
-        }
-
-        for (var i = 0; i < slabs.Length; i++)
-        {
-            if (slabs[i].Length > 0)
-            {
-                ArrayPool<byte>.Shared.Return(slabs[i]);
-            }
+            ArrayPool<byte>.Shared.Return(slab);
         }
     }
 }
@@ -87,20 +70,12 @@ public sealed class TileBatch : IDisposable
 /// <summary>Cuts a cropped field (all levels, one lead time) into pooled tiles.</summary>
 public static class TileBuilder
 {
-    // Cap each rented slab at 64 MiB so large coverages (e.g. World pressure fields, ~728 MiB) never overflow int
-    // or exceed ArrayPool<byte>.Shared's 1 GiB bucket limit while MissionLand (~12 MiB) still fits in one slab.
-    internal const int DefaultMaxSlabBytes = 64 * 1024 * 1024;
-
     /// <param name="scheme">Tile dimensions.</param>
     /// <param name="range">The crop, aligned to whole tiles.</param>
     /// <param name="slab">Decoded field values for one lead time (all levels).</param>
-    public static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab) =>
-        Build(scheme, range, slab, DefaultMaxSlabBytes);
-
-    internal static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab, int maxSlabBytes)
+    public static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab)
     {
         TileData.EnsureLittleEndian();
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxSlabBytes);
         var tny = scheme.TileHeight;
         var tnx = scheme.TileWidth;
         if (tny <= 0 || tnx <= 0)
@@ -140,19 +115,9 @@ public static class TileBuilder
         var tileBytes = checked(nLevels * tny * tnx * sizeof(float));
 
         var tiles = new BuiltTile[tileCount];
-        var tilesPerSlab = Math.Max(1, maxSlabBytes / tileBytes);
-        var slabCount = (tileCount - 1) / tilesPerSlab + 1;
-        var slabs = new byte[slabCount][];
-        var rented = 0;
+        var buf = ArrayPool<byte>.Shared.Rent(checked(tileCount * tileBytes));
         try
         {
-            for (var s = 0; s < slabCount; s++)
-            {
-                var tilesInSlab = Math.Min(tilesPerSlab, tileCount - s * tilesPerSlab);
-                slabs[s] = ArrayPool<byte>.Shared.Rent(checked(tilesInSlab * tileBytes));
-                rented = s + 1;
-            }
-
             var idx = 0;
             for (var ty = ty0; ty <= ty1; ty++)
             {
@@ -160,8 +125,7 @@ public static class TileBuilder
                 {
                     var r0 = ty * tny - range.I0;
                     var c0 = tx * tnx - range.J0;
-                    var buf = slabs[idx / tilesPerSlab];
-                    var offset = (idx % tilesPerSlab) * tileBytes;
+                    var offset = idx * tileBytes;
                     var values = MemoryMarshal.Cast<byte, float>(buf.AsSpan(offset, tileBytes));
                     var n = 0;
                     for (var k = 0; k < nLevels; k++)
@@ -179,18 +143,11 @@ public static class TileBuilder
                 }
             }
 
-            return new TileBatch(slabs, tiles);
+            return new TileBatch(buf, tiles);
         }
         catch
         {
-            for (var s = 0; s < rented; s++)
-            {
-                if (slabs[s].Length > 0)
-                {
-                    ArrayPool<byte>.Shared.Return(slabs[s]);
-                }
-            }
-
+            ArrayPool<byte>.Shared.Return(buf);
             throw;
         }
     }

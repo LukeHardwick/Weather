@@ -46,11 +46,6 @@ internal static class BenchServices
         throw new DirectoryNotFoundException($"Set Benchmarks:{key} (or Benchmarks__{key}) to the folder of .nc files.");
     }
 
-    /// <summary>A separate pool with no command timeout, for single statements that run for minutes.</summary>
-    /// <remarks>Built from configuration: <see cref="NpgsqlDataSource.ConnectionString"/> has the password removed.</remarks>
-    public static NpgsqlDataSource CreateLongRunningDataSource() =>
-        NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(WeatherConfiguration.GetConnectionString(Configuration.Value)) { CommandTimeout = 0 });
-
     /// <summary>The configured connection string, changed by <paramref name="change"/>.</summary>
     public static string ConnectionString(Action<NpgsqlConnectionStringBuilder> change)
     {

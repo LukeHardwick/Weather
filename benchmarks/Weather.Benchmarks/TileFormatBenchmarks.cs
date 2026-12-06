@@ -137,9 +137,9 @@ public class TileFormatReadBenchmarks
     public void Cleanup() => BenchData.Execute($"DROP TABLE IF EXISTS {TileFormat.Table}");
 
     [Benchmark]
-    public async Task<long> WholeTiles_OneBlock()
+    public async Task<long> WholeTiles_OneLead()
     {
-        await using var cmd = BenchServices.DataSource.CreateCommand($"SELECT data FROM {TileFormat.Table} WHERE block = 0");
+        await using var cmd = BenchServices.DataSource.CreateCommand($"SELECT data FROM {TileFormat.Table} WHERE lead_minutes = 0");
         await using var reader = await cmd.ExecuteReaderAsync();
         long n = 0;
         while (await reader.ReadAsync())
@@ -154,11 +154,11 @@ public class TileFormatReadBenchmarks
     }
 
     [Benchmark]
-    public async Task<double> OneValuePerTile_OneBlock()
+    public async Task<double> OneValuePerTile_OneLead()
     {
         var sql = Format == "bytea"
-            ? $"SELECT substring(data FROM {4 * ValueIndex + 1} FOR 4) FROM {TileFormat.Table} WHERE block = 0"
-            : $"SELECT data[{ValueIndex + 1}] FROM {TileFormat.Table} WHERE block = 0";
+            ? $"SELECT substring(data FROM {4 * ValueIndex + 1} FOR 4) FROM {TileFormat.Table} WHERE lead_minutes = 0"
+            : $"SELECT data[{ValueIndex + 1}] FROM {TileFormat.Table} WHERE lead_minutes = 0";
         await using var cmd = BenchServices.DataSource.CreateCommand(sql);
         await using var reader = await cmd.ExecuteReaderAsync();
         double sum = 0;

@@ -25,7 +25,7 @@ var sampleFiles = new Option<int>("--files") { Description = "Number of files to
 var ingest = new Command("ingest", "Load local NetCDF files into PostgreSQL.") { inputDir, coverage, concurrency, maxLead, parameters, freeze };
 ingest.SetAction(async (result, ct) =>
 {
-    using var host = BuildHost(BuildOverrides(result, coverage, concurrency, maxLead, parameters, freeze));
+    using var host = BuildHost(BuildOverrides(result, coverage, concurrency, maxLead, freeze), result.GetValue(parameters));
     await host.StartAsync(ct); // validates options
     var dir = result.GetValue(inputDir)!.FullName;
     var summaries = await host.Services.GetRequiredService<Ingester>().RunAsync(dir, ct);
@@ -38,7 +38,7 @@ ingest.SetAction(async (result, ct) =>
 var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, coverage, sampleFiles, maxLead, parameters };
 verify.SetAction(async (result, ct) =>
 {
-    using var host = BuildHost(BuildOverrides(result, coverage, null, maxLead, parameters, null));
+    using var host = BuildHost(BuildOverrides(result, coverage, null, maxLead, null), result.GetValue(parameters));
     await host.StartAsync(ct);
     var ok = await host.Services.GetRequiredService<Verifier>().RunAsync(result.GetValue(inputDir)!.FullName, result.GetValue(sampleFiles), ct);
     await host.StopAsync(ct);
@@ -52,26 +52,16 @@ static Dictionary<string, string?> BuildOverrides(
     Option<string?> coverage,
     Option<int?>? concurrency,
     Option<int?> maxLead,
-    Option<string[]> parameters,
-    Option<bool?>? freeze)
-{
-    var overrides = new Dictionary<string, string?>
+    Option<bool?>? freeze) =>
+    new()
     {
         [$"{IngestOptions.Section}:{nameof(IngestOptions.Coverage)}"] = result.GetValue(coverage),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.Concurrency)}"] = concurrency is null ? null : result.GetValue(concurrency)?.ToString(CultureInfo.InvariantCulture),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.MaxLeadHours)}"] = result.GetValue(maxLead)?.ToString(CultureInfo.InvariantCulture),
         [$"{IngestOptions.Section}:{nameof(IngestOptions.FreezeAfterLoad)}"] = freeze is null ? null : result.GetValue(freeze)?.ToString(),
     };
-    var codes = result.GetValue(parameters) ?? [];
-    for (var i = 0; i < codes.Length; i++)
-    {
-        overrides[$"{IngestOptions.Section}:{nameof(IngestOptions.Parameters)}:{i}"] = codes[i];
-    }
 
-    return overrides;
-}
-
-static IHost BuildHost(Dictionary<string, string?> overrides)
+static IHost BuildHost(Dictionary<string, string?> overrides, string[]? parameterOverride)
 {
     // No args: System.CommandLine owns the command line; its values arrive as in-memory overrides.
     // Content root = the app folder, so appsettings.json is found whichever folder the tool is run from.
@@ -83,8 +73,22 @@ static IHost BuildHost(Dictionary<string, string?> overrides)
         o.TimestampFormat = "HH:mm:ss ";
     });
     builder.Services.AddWeatherData(builder.Configuration);
-    builder.Services.AddOptions<IngestOptions>()
-        .BindConfiguration(IngestOptions.Section)
+    var optionsBuilder = builder.Services.AddOptions<IngestOptions>()
+        .BindConfiguration(IngestOptions.Section);
+    if (parameterOverride is { Length: > 0 })
+    {
+        // Replace rather than merge by index with lower-priority config arrays.
+        optionsBuilder.PostConfigure(o =>
+        {
+            o.Parameters.Clear();
+            foreach (var code in parameterOverride)
+            {
+                o.Parameters.Add(code);
+            }
+        });
+    }
+
+    optionsBuilder
         .ValidateDataAnnotations()
         .ValidateOnStart();
     builder.Services.AddTransient<Ingester>();

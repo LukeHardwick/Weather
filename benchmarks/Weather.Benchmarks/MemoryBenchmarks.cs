@@ -66,7 +66,7 @@ internal static class BlockMemoryProfile
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = Concurrency }, async (file, ct) =>
         {
             var count = mode == "current"
-                ? await RunCurrentFileAsync(file, paramIds, range, scheme, ct)
+                ? await RunCurrentFileAsync(file, range, scheme, ct)
                 : await RunLegacyFileAsync(file, paramIds, range, scheme, ct);
             Interlocked.Add(ref tilesBuilt, count);
         });
@@ -86,14 +86,16 @@ internal static class BlockMemoryProfile
 
     private static async Task<int> RunCurrentFileAsync(
         MetOfficeFileName file,
-        Dictionary<string, short> paramIds,
         CellRange range,
         TileScheme scheme,
         CancellationToken ct)
     {
-        using var encoded = await Task.Run(() => Ingester.ReadAndEncodeFile(file.Path, paramIds[file.ParameterCode], range, scheme), ct);
-        await Task.Delay(SimulatedDbWriteMs, ct);
-        return encoded.TileCount;
+        var (batch, _, _) = await Task.Run(() => Ingester.ReadAndEncodeFile(file.Path, range, scheme), ct);
+        using (batch)
+        {
+            await Task.Delay(SimulatedDbWriteMs, ct);
+            return batch.Count;
+        }
     }
 
     private static async Task<int> RunLegacyFileAsync(
