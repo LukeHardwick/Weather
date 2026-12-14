@@ -18,7 +18,7 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
 
     public async Task<Series> ReadSeriesAsync(SeriesQuery query, CancellationToken ct)
     {
-        var (ty, tx, y, x) = Locate(query.Cell);
+        var (ty, tx, y, x) = Scheme.Locate(query.Cell.I, query.Cell.J);
         var byteOffset = Scheme.ValueIndex(query.LevelIndex, y, x) * sizeof(float) + 1; // 1-based for SQL substring
         await using var cmd = dataSource.CreateCommand(
             "SELECT lead_minutes, substring(data FROM $7 FOR 4) FROM tile" +
@@ -57,7 +57,7 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
             return null;
         }
 
-        var (ty, tx, y, x) = Locate(query.Cell);
+        var (ty, tx, y, x) = Scheme.Locate(query.Cell.I, query.Cell.J);
         await using var cmd = dataSource.CreateCommand(
             "SELECT level_count, data FROM tile" +
             " WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4 AND tile_y = $5 AND tile_x = $6");
@@ -108,11 +108,12 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
             " WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4" +
             " AND tile_y BETWEEN $5 AND $6 AND tile_x BETWEEN $7 AND $8");
         AddKey(cmd, query.Run, query.Parameter);
+        var (ty0, ty1, tx0, tx1) = Scheme.TileRange(r);
         cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)query.LeadMinutes });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I0 / Scheme.TileHeight) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.I1 / Scheme.TileHeight) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J0 / Scheme.TileWidth) });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)(r.J1 / Scheme.TileWidth) });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ty0 });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ty1 });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)tx0 });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)tx1 });
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = byteOffset });
         cmd.Parameters.Add(new NpgsqlParameter<int> { TypedValue = levelBytes });
 
@@ -123,25 +124,15 @@ public sealed class PostgresTileBackend(NpgsqlDataSource dataSource, Catalogue c
         while (await reader.ReadAsync(ct))
         {
             found = true;
-            var i0 = reader.GetInt16(0) * Scheme.TileHeight;
-            var j0 = reader.GetInt16(1) * Scheme.TileWidth;
+            var tileY = reader.GetInt16(0);
+            var tileX = reader.GetInt16(1);
             var read = (int)reader.GetBytes(2, 0, buffer, 0, levelBytes);
             var data = TileData.Values(buffer.AsSpan(0, read));
-            var xStart = Math.Max(0, r.J0 - j0);
-            var xCount = Math.Min(Scheme.TileWidth, r.J1 - j0 + 1) - xStart;
-            var dstCol = j0 + xStart - r.J0;
-            for (var y = Math.Max(0, r.I0 - i0); y < Scheme.TileHeight && i0 + y <= r.I1; y++)
-            {
-                data.Slice(y * Scheme.TileWidth + xStart, xCount)
-                    .CopyTo(result.AsSpan((i0 + y - r.I0) * r.Cols + dstCol, xCount));
-            }
+            Scheme.CopyLevelIntoArea(tileY, tileX, data, r, result);
         }
 
         return found ? new Field(r, result) : null;
     }
-
-    private (short TileY, short TileX, int Y, int X) Locate(Cell c) =>
-        ((short)(c.I / Scheme.TileHeight), (short)(c.J / Scheme.TileWidth), c.I % Scheme.TileHeight, c.J % Scheme.TileWidth);
 
     private static void AddKey(NpgsqlCommand cmd, RunInfo run, ParameterInfo p)
     {

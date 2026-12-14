@@ -107,10 +107,7 @@ public static class TileBuilder
             throw new ArgumentException($"Slab has {slab.CellsPerLevel} cells per level, expected {expectedCells}.", nameof(slab));
         }
 
-        var ty0 = range.I0 / tny;
-        var ty1 = range.I1 / tny;
-        var tx0 = range.J0 / tnx;
-        var tx1 = range.J1 / tnx;
+        var (ty0, ty1, tx0, tx1) = scheme.TileRange(range);
         var tileCount = checked((ty1 - ty0 + 1) * (tx1 - tx0 + 1));
         var tileBytes = checked(nLevels * tny * tnx * sizeof(float));
 

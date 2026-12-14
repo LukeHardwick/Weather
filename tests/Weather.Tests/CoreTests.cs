@@ -87,6 +87,21 @@ public class TileBuilderTests
     }
 
     [Fact]
+    public void TileScheme_Locate_TileRange_AndCopyLevelIntoArea_ClipCorrectly()
+    {
+        var scheme = new TileScheme(2, 2);
+        Assert.Equal(((short)1, (short)2, 1, 0), scheme.Locate(3, 4));
+        Assert.Equal((0, 1, 0, 1), scheme.TileRange(new CellRange(1, 2, 1, 2)));
+
+        // Copy tile (0,0) = [1,2; 3,4] and tile (0,1) = [5,6; 7,8] into a clipped 1x2 area (row 1, cols 1..2).
+        var area = new CellRange(1, 1, 1, 2);
+        var dst = new float[area.Rows * area.Cols];
+        scheme.CopyLevelIntoArea(0, 0, [1f, 2f, 3f, 4f], area, dst);
+        scheme.CopyLevelIntoArea(0, 1, [5f, 6f, 7f, 8f], area, dst);
+        Assert.Equal([4f, 7f], dst);
+    }
+
+    [Fact]
     public void Tile_KeepsValuesExactly_IncludingNaNAndInfinity()
     {
         var scheme = new TileScheme(2, 2);

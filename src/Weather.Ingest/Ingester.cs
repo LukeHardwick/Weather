@@ -17,17 +17,11 @@ public sealed record IngestSummary(
 /// <summary>Loads local Met Office NetCDF files into the tile table, one run (reference time) at a time.</summary>
 public sealed partial class Ingester(
     IDbContextFactory<WeatherDbContext> dbFactory,
-    NpgsqlDataSource dataSource,
+    TileStore store,
     IOptions<IngestOptions> options,
     ILogger<Ingester> logger)
 {
     private const int MaxDbWriters = 4;
-    private const string UpsertFileSql = """
-        INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
-        VALUES ($1, $2, $3, $4, $5, now())
-        ON CONFLICT (run_id, file_name) DO UPDATE SET size_bytes = EXCLUDED.size_bytes,
-            status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
-        """;
     private readonly IngestOptions _options = options.Value;
 
     public async Task<List<IngestSummary>> RunAsync(string inputDir, CancellationToken ct = default)
@@ -108,12 +102,7 @@ public sealed partial class Ingester(
 
         // Serialise concurrent ingests targeting the same (dataset, coverage, reference_time) so they cannot race
         // on model_run creation or flip a partially loaded run to "complete".
-        await using var runLockConn = await dataSource.OpenConnectionAsync(ct);
-        await using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_lock(hashtext($1))", runLockConn))
-        {
-            lockCmd.Parameters.AddWithValue($"weather_run:{dataset.Id}:{coverage.Id}:{referenceTime:O}");
-            await lockCmd.ExecuteNonQueryAsync(ct);
-        }
+        await using var runLockConn = await store.AcquireRunLockAsync($"weather_run:{dataset.Id}:{coverage.Id}:{referenceTime:O}", ct);
 
         // Files already loaded for this run are skipped, so a re-run or incremental load only processes new files.
         var run = await db.ModelRuns.SingleOrDefaultAsync(r => r.DatasetId == dataset.Id && r.ReferenceTime == referenceTime && r.CoverageId == coverage.Id, ct);
@@ -172,10 +161,10 @@ public sealed partial class Ingester(
         }
 
         await db.SaveChangesAsync(ct);
-        await db.Database.ExecuteSqlAsync($"SELECT ensure_tile_partition({referenceTime})", ct);
+        await store.EnsureTilePartitionAsync(referenceTime, ct);
 
         LogFilesPlanned(pending.Count, done.Count);
-        var parameters = await RegisterParametersAsync(db, dataset.Id, pending, ct);
+        var parameters = await RegisterParametersAsync(db, store, dataset.Id, pending, ct);
 
         // Up to `concurrency` files decoded/encoded in parallel; database writes are capped at `MaxDbWriters`
         // (review item P8) to avoid PostgreSQL writer contention.
@@ -240,12 +229,7 @@ public sealed partial class Ingester(
         var sw = Stopwatch.StartNew();
         try
         {
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
-            await using var cmd = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn)
-            {
-                CommandTimeout = 0, // large partitions (e.g. World) can exceed the 300 s default timeout
-            };
-            await cmd.ExecuteNonQueryAsync(ct);
+            await store.FreezePartitionAsync(partition, ct);
             sw.Stop();
             LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
             return sw.ElapsedMilliseconds;
@@ -266,7 +250,8 @@ public sealed partial class Ingester(
     /// before any file runs; workers then only read the returned map. Another ingest may add the same code at the
     /// same time (review item B2), so rows go in with ON CONFLICT DO NOTHING and the ids are read back afterwards.
     /// </summary>
-    private static async Task<Dictionary<string, (short Id, int LevelCount)>> RegisterParametersAsync(WeatherDbContext db, short datasetId, List<MetOfficeFileName> files, CancellationToken ct)
+    private static async Task<Dictionary<string, (short Id, int LevelCount)>> RegisterParametersAsync(
+        WeatherDbContext db, TileStore store, short datasetId, List<MetOfficeFileName> files, CancellationToken ct)
     {
         var known = await LoadParametersAsync(db, datasetId, ct);
         var missing = false;
@@ -291,13 +276,10 @@ public sealed partial class Ingester(
                 continue;
             }
 
-            var (standardName, levelType, levels) = (info.StandardName ?? info.LongName, info.LevelType.ToDbName(), info.Levels);
             missing = true;
-            await db.Database.ExecuteSqlAsync($"""
-                INSERT INTO parameter (dataset_id, code, variable_name, standard_name, units, cell_methods, level_type, levels)
-                VALUES ({datasetId}, {group.Key}, {info.VariableName}, {standardName}, {info.Units}, {info.CellMethods}, {levelType}, {levels})
-                ON CONFLICT (dataset_id, code) DO NOTHING
-                """, ct);
+            await store.InsertParameterIfMissingAsync(
+                datasetId, group.Key, info.VariableName, info.StandardName ?? info.LongName,
+                info.Units, info.CellMethods, info.LevelType.ToDbName(), info.Levels, ct);
         }
 
         // Read back even when every insert was skipped: then another ingest added the rows, with its own ids.
@@ -363,15 +345,15 @@ public sealed partial class Ingester(
                 try
                 {
                     dbTime.Start();
-                    await using var conn = await dataSource.OpenConnectionAsync(ct);
+                    await using var conn = await store.OpenConnectionAsync(ct);
                     await using var tx = await conn.BeginTransactionAsync(ct);
                     if (!isNewRun)
                     {
-                        await DeleteExistingTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                        await TileStore.DeleteTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
                     }
 
                     await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, parameterId, leadMinutes, batch, ct);
-                    await CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
+                    await TileStore.CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
                     dbTime.Stop();
                 }
                 finally
@@ -392,12 +374,12 @@ public sealed partial class Ingester(
         await dbWriters.WaitAsync(ct);
         try
         {
-            await using var conn = await dataSource.OpenConnectionAsync(ct);
+            await using var conn = await store.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
             if (!isNewRun)
             {
                 dbTime.Start();
-                await DeleteExistingTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                await TileStore.DeleteTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
                 dbTime.Stop();
             }
 
@@ -429,7 +411,7 @@ public sealed partial class Ingester(
             }
 
             dbTime.Start();
-            await CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
+            await TileStore.CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
             dbTime.Stop();
         }
         finally
@@ -438,39 +420,6 @@ public sealed partial class Ingester(
         }
 
         return new FileMetric((int)readMs, (int)encodeMs, (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);
-    }
-
-    private static async Task DeleteExistingTilesAsync(
-        NpgsqlConnection conn, NpgsqlTransaction tx, DateTime referenceTime, int runId, short parameterId, short leadMinutes, CancellationToken ct)
-    {
-        await using var del = new NpgsqlCommand(
-            "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4", conn, tx);
-        del.Parameters.AddWithValue(referenceTime);
-        del.Parameters.AddWithValue(runId);
-        del.Parameters.AddWithValue(parameterId);
-        del.Parameters.AddWithValue(leadMinutes);
-        await del.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task CompleteFileTxAsync(
-        NpgsqlConnection conn, NpgsqlTransaction tx, int runId, string fileName, long sizeBytes, CancellationToken ct)
-    {
-        // Batch synchronous_commit=off with the ingested_file upsert to save a round-trip.
-        // Safe to skip WAL flush at commit: a file lost in a crash is not marked "ok", so the next run redoes it.
-        await using (var batch = new NpgsqlBatch(conn, tx))
-        {
-            batch.BatchCommands.Add(new NpgsqlBatchCommand("SET LOCAL synchronous_commit = off"));
-            var upsert = new NpgsqlBatchCommand(UpsertFileSql);
-            upsert.Parameters.AddWithValue(runId);
-            upsert.Parameters.AddWithValue(fileName);
-            upsert.Parameters.AddWithValue(sizeBytes);
-            upsert.Parameters.AddWithValue("ok");
-            upsert.Parameters.AddWithValue(DBNull.Value);
-            batch.BatchCommands.Add(upsert);
-            await batch.ExecuteNonQueryAsync(ct);
-        }
-
-        await tx.CommitAsync(ct);
     }
 
     internal static (TileBatch Batch, int ReadElapsedMs, int EncodeElapsedMs) ReadAndEncodeFile(
@@ -493,14 +442,7 @@ public sealed partial class Ingester(
     {
         try
         {
-            await using var conn = await dataSource.OpenConnectionAsync();
-            await using var cmd = new NpgsqlCommand(UpsertFileSql, conn);
-            cmd.Parameters.AddWithValue(runId);
-            cmd.Parameters.AddWithValue(Path.GetFileName(file.Path));
-            cmd.Parameters.AddWithValue(sizeBytes);
-            cmd.Parameters.AddWithValue("failed");
-            cmd.Parameters.AddWithValue(error);
-            await cmd.ExecuteNonQueryAsync(CancellationToken.None);
+            await store.RecordFileFailureAsync(runId, Path.GetFileName(file.Path), sizeBytes, error);
         }
         catch (NpgsqlException ex)
         {

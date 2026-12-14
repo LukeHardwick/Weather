@@ -17,7 +17,7 @@ public sealed class CachedPostgresTileBackend(NpgsqlDataSource dataSource, Catal
 
     public async Task<Series> ReadSeriesAsync(SeriesQuery query, CancellationToken ct)
     {
-        var (ty, tx, y, x) = Locate(query.Cell);
+        var (ty, tx, y, x) = Scheme.Locate(query.Cell.I, query.Cell.J);
         var valueIndex = Scheme.ValueIndex(query.LevelIndex, y, x);
         var leadMinutes = query.Run.LeadMinutes;
         var leads = new List<int>(leadMinutes.Length);
@@ -46,7 +46,7 @@ public sealed class CachedPostgresTileBackend(NpgsqlDataSource dataSource, Catal
             return null;
         }
 
-        var (ty, tx, y, x) = Locate(query.Cell);
+        var (ty, tx, y, x) = Scheme.Locate(query.Cell.I, query.Cell.J);
         var raw = await GetTileAsync(query.Run, query.Parameter, (short)query.LeadMinutes, ty, tx, ct);
         if (raw.Length == 0)
         {
@@ -73,21 +73,16 @@ public sealed class CachedPostgresTileBackend(NpgsqlDataSource dataSource, Catal
 
         var r = query.Range;
         var lead = (short)query.LeadMinutes;
-        var ty0 = (short)(r.I0 / Scheme.TileHeight);
-        var ty1 = (short)(r.I1 / Scheme.TileHeight);
-        var tx0 = (short)(r.J0 / Scheme.TileWidth);
-        var tx1 = (short)(r.J1 / Scheme.TileWidth);
-        var levelOffset = query.LevelIndex * Scheme.TileHeight * Scheme.TileWidth;
+        var (ty0, ty1, tx0, tx1) = Scheme.TileRange(r);
+        var levelCells = Scheme.TileHeight * Scheme.TileWidth;
+        var levelOffset = query.LevelIndex * levelCells;
 
         var result = new float[r.Rows * r.Cols];
         var found = false;
 
-        for (var ty = ty0; ty <= ty1; ty++)
+        for (var ty = (short)ty0; ty <= ty1; ty++)
         {
-            var i0 = ty * Scheme.TileHeight;
-            var yStart = Math.Max(0, r.I0 - i0);
-            var yEnd = Math.Min(Scheme.TileHeight, r.I1 - i0 + 1);
-            for (var tx = tx0; tx <= tx1; tx++)
+            for (var tx = (short)tx0; tx <= tx1; tx++)
             {
                 var raw = await GetTileAsync(query.Run, query.Parameter, lead, ty, tx, ct);
                 if (raw.Length == 0)
@@ -96,17 +91,8 @@ public sealed class CachedPostgresTileBackend(NpgsqlDataSource dataSource, Catal
                 }
 
                 found = true;
-                var j0 = tx * Scheme.TileWidth;
-                var xStart = Math.Max(0, r.J0 - j0);
-                var xCount = Math.Min(Scheme.TileWidth, r.J1 - j0 + 1) - xStart;
-                var dstCol = j0 + xStart - r.J0;
-                var data = TileData.Values(raw);
-
-                for (var y = yStart; y < yEnd; y++)
-                {
-                    data.Slice(levelOffset + y * Scheme.TileWidth + xStart, xCount)
-                        .CopyTo(result.AsSpan((i0 + y - r.I0) * r.Cols + dstCol, xCount));
-                }
+                var levelData = TileData.Values(raw).Slice(levelOffset, levelCells);
+                Scheme.CopyLevelIntoArea(ty, tx, levelData, r, result);
             }
         }
 
@@ -134,7 +120,4 @@ public sealed class CachedPostgresTileBackend(NpgsqlDataSource dataSource, Catal
             },
             cancellationToken: ct);
     }
-
-    private (short TileY, short TileX, int Y, int X) Locate(Cell c) =>
-        ((short)(c.I / Scheme.TileHeight), (short)(c.J / Scheme.TileWidth), c.I % Scheme.TileHeight, c.J % Scheme.TileWidth);
 }
