@@ -1,12 +1,16 @@
 # How the weather data is stored: tiles, TileBuilder and reading values back
 
-**Date:** 3 December 2026 (updated 6 December 2026 for 32×32 × 1-lead tiles and raw wind). **Audience:** developers working on the ingester or on code that reads the data.
+**Date:** 3 December 2026 (updated 14 December 2026 for `valid_time`-keyed tiles, `static_tile`, and `T+1..T+6`). **Audience:** developers working on the ingester or on code that reads the data.
 
-This explains why the weather values are stored as tiles, what a tile row looks like, how `TileBuilder` produces it, how to read values back in C# and in SQL, and what the alternatives cost. All numbers come from the local PostgreSQL 17 database holding the 2026-12-02 00Z MissionLand day. See [spike-report.md](spike-report.md) for the original baseline, [research-rethink.md](research-rethink.md) for the redesign benchmarks, and [handoff.md](handoff.md) for where the work stands.
+This explains why the weather values are stored as tiles, what a tile row looks like, how `TileBuilder` produces it, how to read values back in C# and in SQL, and what the alternatives cost. Historical layout-comparison numbers come from the local PostgreSQL 17 database holding the 2026-12-02 00Z MissionLand day. See [time-and-lead-window.md](time-and-lead-window.md) for the `valid_time` + `T+1..T+6` design, [spike-report.md](spike-report.md) for the original baseline, [research-rethink.md](research-rethink.md) for the redesign benchmarks, and [handoff.md](handoff.md) for current numbers.
+
+**Changes on 14 December 2026:**
+* **`valid_time`-keyed `tile`:** Primary key simplified to `(coverage_id, parameter_id, valid_time, tile_y, tile_x)` partitioned by UTC day of `valid_time` (`reference_time` retained as provenance; newer `reference_time` wins on overlap). Eliminates cross-run stitching across the 4 daily Met Office runs.
+* **`static_tile` for terrain:** `height_of_orography` (emitted only at `T+0`) is carved out from `MinLeadHours = 1` and stored once per coverage in `static_tile` (`PRIMARY KEY (coverage_id, parameter_id, tile_y, tile_x)` with LZ4 compression).
 
 **Changes on 6 December 2026:**
 * **Raw wind:** wind speed and direction are stored directly as delivered instead of derived u/v (−25% disk).
-* **32×32 × 1 lead:** tiles changed from 16×16 × 6-hour blocks to **32×32 × 1 lead time per row** (`lead_minutes smallint` in the PK instead of `block` + `lead_minutes integer[]`). Every single-level tile is 4 KB (> PostgreSQL's 2 KB TOAST threshold), ingest is 1 file = 1 independent unit of work with ~40–50% lower peak RSS, and SQL `substring()` slicing speeds up point time series by 3–12× and 2D areas by 53–104×.
+* **32×32 × 1 hour:** tiles changed from 16×16 × 6-hour blocks to **32×32 × 1 time step per row**. Every single-level tile is 4 KB (> PostgreSQL's 2 KB TOAST threshold), ingest is 1 file = 1 independent unit of work with ~40–50% lower peak RSS, and SQL `substring()` slicing speeds up point time series by 3–12× and 2D areas by 53–104×.
 
 ## The short version
 
@@ -25,18 +29,27 @@ The resolution is unchanged: every 10 km cell, every level and every hourly lead
 
 The only processing is lz4 compression, which PostgreSQL applies on write and undoes on read. It is lossless: you get back exactly the same bytes.
 
-## The table
+## The tables
 
 ```text
-tile (partitioned by day of reference_time, created in the AddTilePartitioning migration)
- reference_time  timestamptz   ┐
- run_id          integer       │ which model run
+tile (partitioned by UTC day of valid_time, updated in RepartitionTileByValidTime)
+ valid_time      timestamptz   ┐ forecast valid timestamp (partition key)
+ reference_time  timestamptz   │ provenance: which Met Office run produced this tile
+ coverage_id     smallint      │ which coverage (e.g. MissionLand or World)
  parameter_id    smallint      │ which parameter
- lead_minutes    smallint      │ forecast lead time in minutes (0, 60, 120, ...)
  tile_y          smallint      │ which 32×32 square of the world grid
- tile_x          smallint      ┘   PK: (run_id, parameter_id, lead_minutes, tile_y, tile_x, reference_time)
+ tile_x          smallint      ┘   PK: (coverage_id, parameter_id, valid_time, tile_y, tile_x)
  level_count     smallint      1 for single-level parameters; 27, 33 or 37 for pressure levels; 33 for height levels
- data            bytea         every value: 4 bytes each (little-endian float32), in [level][y][x] order
+ data            bytea         every value: 4 bytes each (little-endian float32), in [level][y][x] order, LZ4 compressed
+
+static_tile (unpartitioned EF Core table, created in SwitchToValidTimeAndStaticTiles)
+ coverage_id     smallint      ┐
+ parameter_id    smallint      │ static terrain fields (height_of_orography), stored once per coverage
+ tile_y          smallint      │
+ tile_x          smallint      ┘   PK: (coverage_id, parameter_id, tile_y, tile_x)
+ level_count     smallint      1
+ reference_time  timestamptz   provenance: run that populated this static field
+ data            bytea         exact little-endian float32 values, LZ4 compressed
 ```
 
 The key point is the `data` column. `bytea` is a byte array, so it holds thousands of float32 values back to back. A single-level tile is 1,024 values (**4,096 bytes** — safely above PostgreSQL's ~2 KB TOAST threshold); a 37-level pressure tile is 37,888 values (**151,552 bytes**, ~45 KB after lz4).
@@ -86,22 +99,28 @@ Both are exact: every value decoded bit-for-bit identical, including NaN, ±Infi
 
 ```sql
 SELECT tile_value(t.data, (5 * 32 + 3) * 32 + 11) AS temperature_k
-FROM tile t JOIN parameter p ON p.id = t.parameter_id
-WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
-  AND p.code = 'temperature_on_pressure_levels' AND t.lead_minutes = 120
+FROM tile t
+JOIN coverage c ON c.id = t.coverage_id
+JOIN parameter p ON p.id = t.parameter_id
+WHERE c.name = 'MissionLand'
+  AND p.code = 'temperature_on_pressure_levels'
+  AND t.valid_time = '2026-12-02T02:00Z'
   AND t.tile_y = 37 AND t.tile_x = 30;
 ```
 
-**A time series at one point** (every lead time; `substring()` only fetches 4 bytes per row):
+**A time series at one point** (`substring()` only fetches 4 bytes per row, across any number of 6-hourly runs):
 
 ```sql
-SELECT t.lead_minutes,
+SELECT t.valid_time,
        tile_value(t.data, (5 * 32 + 3) * 32 + 11) AS value
-FROM tile t JOIN parameter p ON p.id = t.parameter_id
-WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
+FROM tile t
+JOIN coverage c ON c.id = t.coverage_id
+JOIN parameter p ON p.id = t.parameter_id
+WHERE c.name = 'MissionLand'
   AND p.code = 'temperature_on_pressure_levels'
+  AND t.valid_time BETWEEN '2026-12-02T00:00Z' AND '2026-12-02T23:00Z'
   AND t.tile_y = 37 AND t.tile_x = 30
-ORDER BY t.lead_minutes;
+ORDER BY t.valid_time;
 ```
 
 **Slice-first pattern for a single level across many tiles (2D map overlay):**
@@ -111,16 +130,19 @@ Never call `tile_value(data, ...)` in a loop over cells, and don't fetch all 37 
 ```sql
 SELECT t.tile_y, t.tile_x,
        tile_values(substring(t.data FROM (5 * 4096 + 1) FOR 4096)) AS level_values
-FROM tile t JOIN parameter p ON p.id = t.parameter_id
-WHERE t.reference_time = '2026-12-02T00:00Z' AND t.run_id = 1
-  AND p.code = 'temperature_on_pressure_levels' AND t.lead_minutes = 360;
+FROM tile t
+JOIN coverage c ON c.id = t.coverage_id
+JOIN parameter p ON p.id = t.parameter_id
+WHERE c.name = 'MissionLand'
+  AND p.code = 'temperature_on_pressure_levels'
+  AND t.valid_time = '2026-12-02T06:00Z';
 ```
 
-In C# (as in `PostgresTileBackend`), selecting `substring(data FROM $offset FOR 4096)` transfers **4 KB** per tile instead of **148 KB**, cutting concurrent MissionLand 850 hPa area reads from ~948 ms down to **8.2 ms** (~971 req/s).
+In C# (as in `PostgresTileBackend`), selecting `substring(data FROM $offset FOR 4096)` transfers **4 KB** per tile instead of **148 KB**, keeping concurrent MissionLand 850 hPa area reads at **~8.4 ms** (~925–1,071 req/s).
 
 **To find the tile for a latitude and longitude:** row `i = round((lat − origin_latitude) / latitude_step)` and column `j = round((lon − origin_longitude) / longitude_step)` from the `grid` table (`GlobalGrid.Fractional` in C#), then `tile_y = i / 32`, `y = i % 32`, `tile_x = j / 32`, `x = j % 32`.
 
-**Always pass `reference_time`** in the `WHERE` clause, as well as `run_id`, so PostgreSQL only looks in that day's partition.
+**Always filter on `valid_time`** (equality or `BETWEEN`) as well as `coverage_id` and `parameter_id` so PostgreSQL prunes daily partitions and uses the leading primary-key prefix.
 
 ### How tile_value works
 
