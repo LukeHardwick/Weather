@@ -7,11 +7,10 @@ using Weather.Data;
 namespace Weather.Ingest;
 
 /// <summary>
-/// Checks stored tiles against the original files: reads the tiles from PostgreSQL and compares every
-/// cell, level and lead time with the values PureHDF reads from the .nc file.
-/// Values are stored as float32 exactly as read, so every value must be identical (NaN stays NaN).
-/// Fails if nothing could be checked, if a file's run is missing or not complete, or if a field has the wrong
-/// number of tiles.
+/// Checks stored tiles (both dynamic <c>tile</c> and <c>static_tile</c>) against the original NetCDF files:
+/// streams bands so World verification stays bounded in memory and compares every cell and level bit-for-bit
+/// (NaN stays NaN). Recognises dynamic slots superseded by a newer model run (<c>tile.reference_time &gt; file.ReferenceTime</c>).
+/// Fails if nothing could be checked, if a file's run is missing or not complete, or if a field has missing tiles.
 /// </summary>
 public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFactory, IOptions<IngestOptions> options, ILogger<Verifier> logger)
 {
@@ -20,8 +19,10 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, options.Value.Coverage, ct);
         var scheme = layout.Scheme;
-        var parameters = await db.Parameters.Where(p => p.DatasetId == layout.Dataset.Id).ToDictionaryAsync(p => p.Code, ct);
-        var runs = await db.ModelRuns
+        var parameters = await db.Parameters.AsNoTracking()
+            .Where(p => p.DatasetId == layout.Dataset.Id)
+            .ToDictionaryAsync(p => p.Code, ct);
+        var runs = await db.ModelRuns.AsNoTracking()
             .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id)
             .ToDictionaryAsync(r => r.ReferenceTime, ct);
 
@@ -61,30 +62,74 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 continue;
             }
 
-            var leadMinutes = checked((short)f.LeadMinutes);
-            var tiles = await db.Tiles.AsNoTracking()
-                .Where(t => t.ReferenceTime == run.ReferenceTime && t.RunId == run.Id && t.ParameterId == p.Id && t.LeadMinutes == leadMinutes)
-                .ToListAsync(ct);
-            if (tiles.Count != layout.TilesPerField)
+            var isStatic = Ingester.IsStaticParameter(f.ParameterCode);
+            var ok = await VerifyFileAsync(db, layout, scheme, f, p, isStatic, ct);
+            allOk &= ok;
+        }
+
+        if (allOk)
+        {
+            LogAllMatch(files.Count);
+        }
+
+        return allOk;
+    }
+
+    private async Task<bool> VerifyFileAsync(
+        WeatherDbContext db,
+        CoverageLayout layout,
+        TileScheme scheme,
+        MetOfficeFileName file,
+        Parameter param,
+        bool isStatic,
+        CancellationToken ct)
+    {
+        var name = Path.GetFileName(file.Path);
+        var coverageId = layout.Coverage.Id;
+        var levelCount = Math.Max(1, param.Levels.Length);
+        var bands = Ingester.SplitBands(layout.Range, scheme, levelCount);
+
+        using var nc = NetCdfFieldReader.Open(file.Path);
+        long compared = 0, mismatches = 0;
+        double maxErr = 0;
+
+        foreach (var band in bands)
+        {
+            var (ty0, ty1, tx0, tx1) = scheme.TileRange(band);
+            var expectedBandTiles = (ty1 - ty0 + 1) * (tx1 - tx0 + 1);
+            var tiles = isStatic
+                ? await db.StaticTiles.AsNoTracking()
+                    .Where(t => t.CoverageId == coverageId && t.ParameterId == param.Id
+                        && t.TileY >= ty0 && t.TileY <= ty1 && t.TileX >= tx0 && t.TileX <= tx1)
+                    .Select(t => new StoredTile(t.TileY, t.TileX, t.LevelCount, t.ReferenceTime, t.Data))
+                    .ToListAsync(ct)
+                : await db.Tiles.AsNoTracking()
+                    .Where(t => t.CoverageId == coverageId && t.ParameterId == param.Id && t.ValidTime == file.ValidTime
+                        && t.TileY >= ty0 && t.TileY <= ty1 && t.TileX >= tx0 && t.TileX <= tx1)
+                    .Select(t => new StoredTile(t.TileY, t.TileX, t.LevelCount, t.ReferenceTime, t.Data))
+                    .ToListAsync(ct);
+
+            if (tiles.Count != expectedBandTiles)
             {
-                LogWrongTileCount(name, tiles.Count, layout.TilesPerField);
-                allOk = false;
-                continue;
+                LogWrongTileCount(name, tiles.Count, expectedBandTiles);
+                return false;
             }
 
-            var range = layout.Range;
-            using var original = NetCdfFieldReader.ReadSlab(f.Path, range);
+            if (!isStatic && tiles.Any(t => t.ReferenceTime > file.ReferenceTime))
+            {
+                var newerRef = tiles.Max(t => t.ReferenceTime);
+                LogSuperseded(name, newerRef);
+                return true;
+            }
+
+            using var original = nc.ReadSlab(band);
             var expectedTileBytes = original.LevelCount * scheme.TileHeight * scheme.TileWidth * sizeof(float);
-            long compared = 0, mismatches = 0;
-            double maxErr = 0;
-            var shapeValid = true;
             foreach (var t in tiles)
             {
                 if (t.LevelCount != original.LevelCount || t.Data.Length != expectedTileBytes)
                 {
                     LogWrongTileShape(name, t.TileY, t.TileX, t.LevelCount, original.LevelCount, t.Data.Length, expectedTileBytes);
-                    shapeValid = false;
-                    break;
+                    return false;
                 }
 
                 var values = TileData.Values(t.Data);
@@ -96,9 +141,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                         for (var x = 0; x < scheme.TileWidth; x++)
                         {
                             var stored = values[scheme.ValueIndex(k, y, x)];
-                            var row = t.TileY * scheme.TileHeight + y - range.I0;
-                            var col = t.TileX * scheme.TileWidth + x - range.J0;
-                            var expected = expectedLevel[row * range.Cols + col];
+                            var row = t.TileY * scheme.TileHeight + y - band.I0;
+                            var col = t.TileX * scheme.TileWidth + x - band.J0;
+                            var expected = expectedLevel[row * band.Cols + col];
                             compared++;
 
                             // Values are stored exactly: NaN must stay NaN and everything else must be equal.
@@ -116,26 +161,19 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                     }
                 }
             }
-
-            var ok = shapeValid && mismatches == 0;
-            allOk &= ok;
-            if (ok)
-            {
-                LogMatch(name, compared);
-            }
-            else if (shapeValid)
-            {
-                LogMismatch(name, compared, mismatches, maxErr, p.Units);
-            }
         }
 
-        if (allOk)
+        if (mismatches == 0)
         {
-            LogAllMatch(files.Count);
+            LogMatch(name, compared);
+            return true;
         }
 
-        return allOk;
+        LogMismatch(name, compared, mismatches, maxErr, param.Units);
+        return false;
     }
+
+    private sealed record StoredTile(short TileY, short TileX, short LevelCount, DateTime ReferenceTime, byte[] Data);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{Message}")]
     private partial void LogDuplicateFiles(string message);
@@ -154,6 +192,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
 
     [LoggerMessage(Level = LogLevel.Error, Message = "BAD TILE SHAPE {File} ({TileY},{TileX}): {Levels} levels ({Bytes} B), expected {ExpectedLevels} ({ExpectedBytes} B)")]
     private partial void LogWrongTileShape(string file, short tileY, short tileX, short levels, int expectedLevels, int bytes, int expectedBytes);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SUPERSEDED {File}: slot now owned by newer run {NewerRun:yyyyMMdd'T'HHmm'Z'}")]
+    private partial void LogSuperseded(string file, DateTime newerRun);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "OK {File}: {Values:N0} values, all identical")]
     private partial void LogMatch(string file, long values);

@@ -14,6 +14,7 @@ public sealed class WeatherDbContext(DbContextOptions<WeatherDbContext> options)
     public DbSet<ModelRun> ModelRuns => Set<ModelRun>();
     public DbSet<IngestedFile> IngestedFiles => Set<IngestedFile>();
     public DbSet<Tile> Tiles => Set<Tile>();
+    public DbSet<StaticTile> StaticTiles => Set<StaticTile>();
 
     /// <summary>Provider settings shared by runtime (via DI) and design time.</summary>
     public static DbContextOptionsBuilder Configure(DbContextOptionsBuilder options, NpgsqlDataSource dataSource) =>

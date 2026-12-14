@@ -101,10 +101,10 @@ public class InsertValuesBenchmarks
 
 public sealed class BenchTile
 {
+    public DateTime ValidTime { get; set; }
     public DateTime ReferenceTime { get; set; }
-    public int RunId { get; set; }
+    public short CoverageId { get; set; }
     public short ParameterId { get; set; }
-    public short LeadMinutes { get; set; }
     public short TileY { get; set; }
     public short TileX { get; set; }
     public short LevelCount { get; set; }
@@ -136,7 +136,7 @@ public sealed class BenchDbContext(DbContextOptions<BenchDbContext> options) : D
         modelBuilder.Entity<BenchTile>(e =>
         {
             e.ToTable("bench_tile");
-            e.HasKey(x => new { x.RunId, x.ParameterId, x.LeadMinutes, x.TileY, x.TileX, x.ReferenceTime });
+            e.HasKey(x => new { x.CoverageId, x.ParameterId, x.ValidTime, x.TileY, x.TileX });
         });
         modelBuilder.Entity<BenchValue>(e =>
         {
@@ -175,14 +175,14 @@ internal static class BenchData
     public static async Task<ulong> CopyTilesAsync(NpgsqlConnection conn, string table, IEnumerable<BenchTile> rows, CancellationToken ct = default)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            $"COPY {table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+            $"COPY {table} (valid_time, reference_time, coverage_id, parameter_id, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
         foreach (var t in rows)
         {
             await importer.StartRowAsync(ct);
+            await importer.WriteAsync(t.ValidTime, NpgsqlDbType.TimestampTz, ct);
             await importer.WriteAsync(t.ReferenceTime, NpgsqlDbType.TimestampTz, ct);
-            await importer.WriteAsync(t.RunId, NpgsqlDbType.Integer, ct);
+            await importer.WriteAsync(t.CoverageId, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.ParameterId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.TileY, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.TileX, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(t.LevelCount, NpgsqlDbType.Smallint, ct);
@@ -222,33 +222,30 @@ internal static class BenchData
 
     public static BenchTile Clone(BenchTile t) => new()
     {
+        ValidTime = t.ValidTime,
         ReferenceTime = t.ReferenceTime,
-        RunId = t.RunId,
+        CoverageId = t.CoverageId,
         ParameterId = t.ParameterId,
-        LeadMinutes = t.LeadMinutes,
         TileY = t.TileY,
         TileX = t.TileX,
         LevelCount = t.LevelCount,
         Data = t.Data
     };
 
-    /// <summary>All stored tiles of one parameter in the latest complete MissionLand run.</summary>
+    /// <summary>All stored tiles of one parameter in the MissionLand coverage.</summary>
     public static List<BenchTile> LoadTiles(string parameterCode)
     {
         using var db = BenchServices.CreateDbContext();
-        var run = db.ModelRuns
-            .Where(r => r.Status == "complete" && db.Coverages.Any(c => c.Id == r.CoverageId && c.Name == "MissionLand"))
-            .OrderByDescending(r => r.ReferenceTime)
-            .First();
-        var p = db.Parameters.Single(x => x.Code == parameterCode);
+        var coverage = db.Coverages.AsNoTracking().Single(c => c.Name == "MissionLand");
+        var p = db.Parameters.AsNoTracking().Single(x => x.Code == parameterCode);
         var tiles = db.Tiles.AsNoTracking()
-            .Where(t => t.ReferenceTime == run.ReferenceTime && t.RunId == run.Id && t.ParameterId == p.Id)
+            .Where(t => t.CoverageId == coverage.Id && t.ParameterId == p.Id)
             .Select(t => new BenchTile
             {
+                ValidTime = t.ValidTime,
                 ReferenceTime = t.ReferenceTime,
-                RunId = t.RunId,
+                CoverageId = t.CoverageId,
                 ParameterId = t.ParameterId,
-                LeadMinutes = t.LeadMinutes,
                 TileY = t.TileY,
                 TileX = t.TileX,
                 LevelCount = t.LevelCount,
@@ -258,13 +255,14 @@ internal static class BenchData
         return tiles.Count > 0 ? tiles : throw new InvalidOperationException($"No tiles for {parameterCode}; run Weather.Ingest first.");
     }
 
-    /// <summary>Decodes stored tiles into one row per value (cell x lead), up to <paramref name="count"/> rows.</summary>
+    /// <summary>Decodes stored tiles into one row per value (cell x hour), up to <paramref name="count"/> rows.</summary>
     public static List<BenchValue> LoadValues(string parameterCode, int count)
     {
         var scheme = TileScheme.Default;
         var rows = new List<BenchValue>(count);
-        foreach (var t in LoadTiles(parameterCode).OrderBy(t => t.LeadMinutes).ThenBy(t => t.TileY).ThenBy(t => t.TileX))
+        foreach (var t in LoadTiles(parameterCode).OrderBy(t => t.ValidTime).ThenBy(t => t.TileY).ThenBy(t => t.TileX))
         {
+            var leadHour = (short)Math.Round((t.ValidTime - t.ReferenceTime).TotalHours);
             var values = TileData.Values(t.Data);
             for (var y = 0; y < scheme.TileHeight; y++)
             {
@@ -272,9 +270,9 @@ internal static class BenchData
                 {
                     rows.Add(new BenchValue
                     {
-                        RunId = t.RunId,
+                        RunId = 1,
                         ParameterId = t.ParameterId,
-                        LeadHour = (short)(t.LeadMinutes / 60),
+                        LeadHour = leadHour,
                         LatitudeIndex = (short)(t.TileY * scheme.TileHeight + y),
                         LongitudeIndex = (short)(t.TileX * scheme.TileWidth + x),
                         Value = values[y * scheme.TileWidth + x]

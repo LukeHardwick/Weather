@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Weather.Core;
 using Weather.Data;
-using Weather.Ingest;
 
 namespace Weather.ReadHarness;
 
@@ -11,17 +10,22 @@ public sealed record ParameterInfo(short Id, string Code, string Units, string L
     public int LevelCount => Math.Max(1, Levels.Length);
 }
 
-public sealed record RunInfo(int Id, DateTime ReferenceTime, int MaxLeadHours, short[] LeadMinutes);
-
 /// <summary>
 /// Metadata every backend shares, read once from PostgreSQL at start-up: the coverage's place on the grid,
-/// the parameters and the complete runs. Values never come from here.
+/// the parameters, and the available valid times. Values never come from here.
 /// </summary>
-public sealed class Catalogue(CoverageLayout layout, IReadOnlyDictionary<string, ParameterInfo> parameters, IReadOnlyDictionary<int, RunInfo> runs)
+public sealed class Catalogue(
+    CoverageLayout layout,
+    IReadOnlyDictionary<string, ParameterInfo> parameters,
+    DateTime[] validTimes)
 {
+    private readonly HashSet<DateTime> _validTimeSet = [.. validTimes];
+
     public CoverageLayout Layout { get; } = layout;
     public IReadOnlyDictionary<string, ParameterInfo> Parameters { get; } = parameters;
-    public IReadOnlyDictionary<int, RunInfo> Runs { get; } = runs;
+    public DateTime[] ValidTimes { get; } = validTimes;
+
+    public bool HasValidTime(DateTime validTime) => _validTimeSet.Contains(validTime);
 
     public static async Task<Catalogue> LoadAsync(WeatherDbContext db, string coverageName, CancellationToken ct)
     {
@@ -30,23 +34,14 @@ public sealed class Catalogue(CoverageLayout layout, IReadOnlyDictionary<string,
             .Where(p => p.DatasetId == layout.Dataset.Id)
             .Select(p => new ParameterInfo(p.Id, p.Code, p.Units, p.LevelType, p.Levels))
             .ToDictionaryAsync(p => p.Code, StringComparer.Ordinal, ct);
-        var rawRuns = await db.ModelRuns.AsNoTracking()
-            .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id && r.Status == "complete")
-            .Select(r => new { r.Id, r.ReferenceTime, r.MaxLeadHours })
-            .ToListAsync(ct);
-        var runs = new Dictionary<int, RunInfo>(rawRuns.Count);
-        foreach (var r in rawRuns)
-        {
-            var leads = await db.Tiles.AsNoTracking()
-                .Where(t => t.ReferenceTime == r.ReferenceTime && t.RunId == r.Id)
-                .Select(t => t.LeadMinutes)
-                .Distinct()
-                .OrderBy(m => m)
-                .ToArrayAsync(ct);
-            runs[r.Id] = new RunInfo(r.Id, r.ReferenceTime, r.MaxLeadHours, leads);
-        }
+        var validTimes = await db.Tiles.AsNoTracking()
+            .Where(t => t.CoverageId == layout.Coverage.Id)
+            .Select(t => t.ValidTime)
+            .Distinct()
+            .OrderBy(t => t)
+            .ToArrayAsync(ct);
 
-        return new Catalogue(layout, parameters, runs);
+        return new Catalogue(layout, parameters, validTimes);
     }
 
     /// <summary>The nearest cell centre to a lat/lon, if it lies inside the stored coverage.</summary>

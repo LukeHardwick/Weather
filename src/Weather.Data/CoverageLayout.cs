@@ -1,8 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Weather.Core;
-using Weather.Data;
 
-namespace Weather.Ingest;
+namespace Weather.Data;
 
 /// <summary>Where a coverage sits on its dataset's grid, as stored in the lookup tables.</summary>
 public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGrid Grid, TileScheme Scheme, CellRange Range)
@@ -13,9 +12,9 @@ public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, GlobalGr
 
     public static async Task<CoverageLayout> LoadAsync(WeatherDbContext db, string coverageName, CancellationToken ct)
     {
-        var dataset = await db.Datasets.Include(d => d.Grid).SingleAsync(d => d.Code == DefaultDatasetCode, ct);
-        var schemeRow = await db.TileSchemes.SingleAsync(s => s.GridId == dataset.GridId, ct);
-        var coverage = await db.Coverages.SingleOrDefaultAsync(c => c.DatasetId == dataset.Id && c.Name == coverageName, ct)
+        var dataset = await db.Datasets.AsNoTracking().Include(d => d.Grid).SingleAsync(d => d.Code == DefaultDatasetCode, ct);
+        var schemeRow = await db.TileSchemes.AsNoTracking().SingleAsync(s => s.GridId == dataset.GridId, ct);
+        var coverage = await db.Coverages.AsNoTracking().SingleOrDefaultAsync(c => c.DatasetId == dataset.Id && c.Name == coverageName, ct)
             ?? throw new InvalidOperationException($"No coverage named '{coverageName}' for {DefaultDatasetCode}.");
         var g = dataset.Grid;
         var grid = new GlobalGrid(g.Code, g.LongitudeCount, g.LatitudeCount, g.OriginLongitude, g.OriginLatitude, g.LongitudeStep, g.LatitudeStep);

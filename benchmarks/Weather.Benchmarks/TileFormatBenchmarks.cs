@@ -20,11 +20,12 @@ internal static class TileFormat
     public static void CreateTable(string format) => BenchData.Execute($"""
         DROP TABLE IF EXISTS {Table};
         CREATE TABLE {Table} (
-            reference_time timestamptz NOT NULL, run_id integer NOT NULL, parameter_id smallint NOT NULL,
-            lead_minutes smallint NOT NULL, tile_y smallint NOT NULL, tile_x smallint NOT NULL,
+            valid_time timestamptz NOT NULL, reference_time timestamptz NOT NULL,
+            coverage_id smallint NOT NULL, parameter_id smallint NOT NULL,
+            tile_y smallint NOT NULL, tile_x smallint NOT NULL,
             level_count smallint NOT NULL,
             data {(format == "bytea" ? "bytea" : "real[]")} NOT NULL,
-            PRIMARY KEY (run_id, parameter_id, lead_minutes, tile_y, tile_x, reference_time));
+            PRIMARY KEY (coverage_id, parameter_id, valid_time, tile_y, tile_x));
         ALTER TABLE {Table} ALTER COLUMN data SET COMPRESSION lz4;
         """);
 
@@ -35,15 +36,15 @@ internal static class TileFormat
     public static async Task CopyAsync(NpgsqlConnection conn, string format, List<BenchTile> rows, List<float[]> floats)
     {
         await using var importer = await conn.BeginBinaryImportAsync(
-            $"COPY {Table} (reference_time, run_id, parameter_id, lead_minutes, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)");
+            $"COPY {Table} (valid_time, reference_time, coverage_id, parameter_id, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)");
         for (var i = 0; i < rows.Count; i++)
         {
             var t = rows[i];
             await importer.StartRowAsync();
+            await importer.WriteAsync(t.ValidTime, NpgsqlDbType.TimestampTz);
             await importer.WriteAsync(t.ReferenceTime, NpgsqlDbType.TimestampTz);
-            await importer.WriteAsync(t.RunId, NpgsqlDbType.Integer);
+            await importer.WriteAsync(t.CoverageId, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.ParameterId, NpgsqlDbType.Smallint);
-            await importer.WriteAsync(t.LeadMinutes, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.TileY, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.TileX, NpgsqlDbType.Smallint);
             await importer.WriteAsync(t.LevelCount, NpgsqlDbType.Smallint);
@@ -123,10 +124,13 @@ public class TileFormatReadBenchmarks
     [Params("realarray", "bytea")]
     public string Format { get; set; } = "realarray";
 
+    private DateTime _sampleValidTime;
+
     [GlobalSetup]
     public async Task Setup()
     {
         var rows = BenchData.LoadTiles(TileFormat.Code(Kind));
+        _sampleValidTime = rows.Min(r => r.ValidTime);
         TileFormat.CreateTable(Format);
         await using var conn = await BenchServices.DataSource.OpenConnectionAsync();
         await TileFormat.CopyAsync(conn, Format, rows, [.. rows.Select(r => TileFormat.AsFloats(r.Data))]);
@@ -139,7 +143,8 @@ public class TileFormatReadBenchmarks
     [Benchmark]
     public async Task<long> WholeTiles_OneLead()
     {
-        await using var cmd = BenchServices.DataSource.CreateCommand($"SELECT data FROM {TileFormat.Table} WHERE lead_minutes = 0");
+        await using var cmd = BenchServices.DataSource.CreateCommand($"SELECT data FROM {TileFormat.Table} WHERE valid_time = $1");
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = _sampleValidTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         await using var reader = await cmd.ExecuteReaderAsync();
         long n = 0;
         while (await reader.ReadAsync())
@@ -157,9 +162,10 @@ public class TileFormatReadBenchmarks
     public async Task<double> OneValuePerTile_OneLead()
     {
         var sql = Format == "bytea"
-            ? $"SELECT substring(data FROM {4 * ValueIndex + 1} FOR 4) FROM {TileFormat.Table} WHERE lead_minutes = 0"
-            : $"SELECT data[{ValueIndex + 1}] FROM {TileFormat.Table} WHERE lead_minutes = 0";
+            ? $"SELECT substring(data FROM {4 * ValueIndex + 1} FOR 4) FROM {TileFormat.Table} WHERE valid_time = $1"
+            : $"SELECT data[{ValueIndex + 1}] FROM {TileFormat.Table} WHERE valid_time = $1";
         await using var cmd = BenchServices.DataSource.CreateCommand(sql);
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = _sampleValidTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         await using var reader = await cmd.ExecuteReaderAsync();
         double sum = 0;
         while (await reader.ReadAsync())

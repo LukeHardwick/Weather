@@ -7,13 +7,12 @@ public sealed class TileConfiguration : IEntityTypeConfiguration<Tile>
 {
     public void Configure(EntityTypeBuilder<Tile> builder)
     {
-        // The real tile table is range-partitioned by reference_time and uses per-column LZ4 compression,
-        // which EF Core migrations cannot express declaratively. It is created in the dedicated SQL-only
-        // AddTilePartitioning migration and excluded from EF-generated table migrations here.
-        // Key puts run_id first (review item D10): inside a daily partition run_id determines reference_time,
-        // so both per-file DELETEs and lookups by run use the leading prefix. Readers still filter by
-        // reference_time to prune partitions.
+        // The real tile table is range-partitioned by valid_time and uses per-column LZ4 compression,
+        // which EF Core migrations cannot express declaratively. Its partitioned DDL is managed in migrations
+        // and excluded from EF-generated table migrations here.
+        // Key puts (coverage_id, parameter_id, valid_time) first so per-file deletes, single-hour lookups,
+        // and valid_time range queries all use the leading prefix, while valid_time prunes daily partitions.
         builder.ToTable("tile", t => t.ExcludeFromMigrations());
-        builder.HasKey(x => new { x.RunId, x.ParameterId, x.LeadMinutes, x.TileY, x.TileX, x.ReferenceTime });
+        builder.HasKey(x => new { x.CoverageId, x.ParameterId, x.ValidTime, x.TileY, x.TileX });
     }
 }

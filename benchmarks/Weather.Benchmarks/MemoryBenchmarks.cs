@@ -112,10 +112,10 @@ internal static class BlockMemoryProfile
         {
             rows.Add(new Tile
             {
+                ValidTime = file.ValidTime,
                 ReferenceTime = file.ReferenceTime,
-                RunId = 1,
+                CoverageId = 1,
                 ParameterId = paramId,
-                LeadMinutes = (short)file.LeadMinutes,
                 TileY = (short)ty,
                 TileX = (short)tx,
                 LevelCount = (short)slab.Length,

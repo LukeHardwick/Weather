@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using Npgsql;
 using Weather.Core;
 using Weather.Data;
@@ -44,19 +45,51 @@ public class IngestPlanningTests
     }
 
     [Fact]
-    public void FilterFiles_AppliesMaxLeadAndParameterCodesExactly()
+    public void FilterFiles_AppliesMinMaxLeadAndParameterCodes_WithOrographyCarveout()
     {
         var files = new[]
         {
+            File("/in", "height_of_orography", 0),
+            File("/in", "temperature_at_screen_level", 0),
+            File("/in", "temperature_at_screen_level", 1),
             File("/in", "temperature_at_screen_level", 6),
             File("/in", "temperature_at_screen_level", 6, leadMinutes: 30),
             File("/in", "temperature_at_screen_level", 7),
+            File("/in", "precipitation_accumulation-PT01H", 1),
+            File("/in", "precipitation_accumulation-PT01H", 6),
+        };
+        var options = new IngestOptions
+        {
+            MinLeadHours = 1,
+            MaxLeadHours = 6,
+        };
+
+        var filtered = Ingester.FilterFiles(files, options).ToList();
+
+        Assert.Equal(
+            [
+                ("height_of_orography", 0),
+                ("temperature_at_screen_level", 60),
+                ("temperature_at_screen_level", 360),
+                ("precipitation_accumulation-PT01H", 60),
+                ("precipitation_accumulation-PT01H", 360),
+            ],
+            filtered.Select(f => (f.ParameterCode, f.LeadMinutes)));
+    }
+
+    [Fact]
+    public void FilterFiles_ExplicitParametersList_DoesNotForceStaticOrography()
+    {
+        var files = new[]
+        {
+            File("/in", "height_of_orography", 0),
+            File("/in", "temperature_at_screen_level", 6),
             File("/in", "wind_speed_at_10m", 6),
-            File("/in", "wind_direction_at_10m", 6),
             File("/in", "rainfall_rate", 6),
         };
         var options = new IngestOptions
         {
+            MinLeadHours = 1,
             MaxLeadHours = 6,
             Parameters = ["temperature_at_screen_level", "wind_speed_at_10m"],
         };
@@ -66,7 +99,18 @@ public class IngestPlanningTests
         Assert.Equal(
             ["temperature_at_screen_level", "wind_speed_at_10m"],
             filtered.Select(f => f.ParameterCode));
-        Assert.All(filtered, f => Assert.True(f.LeadMinutes <= 6 * 60));
+    }
+
+    [Fact]
+    public void IngestOptions_RejectsMinLeadGreaterThanMaxLead()
+    {
+        var invalid = new IngestOptions { MinLeadHours = 7, MaxLeadHours = 6 };
+        var results = new List<ValidationResult>();
+        Assert.False(Validator.TryValidateObject(invalid, new ValidationContext(invalid), results, validateAllProperties: true));
+
+        var valid = new IngestOptions { MinLeadHours = 1, MaxLeadHours = 6 };
+        results.Clear();
+        Assert.True(Validator.TryValidateObject(valid, new ValidationContext(valid), results, validateAllProperties: true));
     }
 
     [Fact]

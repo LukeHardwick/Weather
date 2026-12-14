@@ -3,8 +3,7 @@ using Weather.Core;
 namespace Weather.ReadHarness;
 
 /// <summary>
-/// One storage option, answering the four read patterns. Each backend is free to store data however it likes;
-/// the harness only fixes the questions and the shape of the answers, so backends can be compared like for like.
+/// One storage option, answering the read patterns against the valid-time-keyed tile store.
 /// Every answer must be the exact float32 values as stored in the source files.
 /// </summary>
 public interface IReadBackend
@@ -12,27 +11,27 @@ public interface IReadBackend
     /// <summary>Route segment, e.g. "tiles".</summary>
     string Name { get; }
 
-    /// <summary>One cell, one level, every lead time of the run (point time series / EDR position).</summary>
+    /// <summary>One cell, one level, every valid time in [From, To] (point time series / EDR position).</summary>
     Task<Series> ReadSeriesAsync(SeriesQuery query, CancellationToken ct);
 
-    /// <summary>One cell, one lead time, every level (vertical profile). Null if the run has no such lead.</summary>
+    /// <summary>One cell, one valid time, every level (vertical profile). Null if no tile exists at ValidTime.</summary>
     Task<Profile?> ReadProfileAsync(ProfileQuery query, CancellationToken ct);
 
-    /// <summary>A block of cells, one level, one lead time (2D field / EDR area). Null if the run has no such lead.</summary>
+    /// <summary>A block of cells, one level, one valid time (2D field / EDR area). Null if no tiles exist at ValidTime.</summary>
     Task<Field?> ReadAreaAsync(AreaQuery query, CancellationToken ct);
 }
 
 /// <summary>A grid cell: row I, column J on the dataset's global grid.</summary>
 public readonly record struct Cell(int I, int J);
 
-public sealed record SeriesQuery(RunInfo Run, ParameterInfo Parameter, Cell Cell, int LevelIndex);
+public sealed record SeriesQuery(ParameterInfo Parameter, Cell Cell, int LevelIndex, DateTime From, DateTime To);
 
-public sealed record ProfileQuery(RunInfo Run, ParameterInfo Parameter, Cell Cell, int LeadMinutes);
+public sealed record ProfileQuery(ParameterInfo Parameter, Cell Cell, DateTime ValidTime);
 
-public sealed record AreaQuery(RunInfo Run, ParameterInfo Parameter, CellRange Range, int LevelIndex, int LeadMinutes);
+public sealed record AreaQuery(ParameterInfo Parameter, CellRange Range, int LevelIndex, DateTime ValidTime);
 
-/// <summary>Values[k] is the value at LeadMinutes[k].</summary>
-public sealed record Series(int[] LeadMinutes, float[] Values);
+/// <summary>Values[k] is the value at ValidTimes[k].</summary>
+public sealed record Series(DateTime[] ValidTimes, float[] Values);
 
 /// <summary>Values[k] is the value at the parameter's level k.</summary>
 public sealed record Profile(float[] Values);

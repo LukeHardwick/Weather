@@ -34,8 +34,6 @@ public sealed class PartitionTests : IAsyncLifetime
     [Fact]
     public async Task TwoSessionsCreatingTheSameDaysPartition_BothSucceed()
     {
-        // B2: session A has created the partition but not committed. Before the fix, B didn't see it, ran its own
-        // CREATE TABLE, and failed with 42P07 once A committed.
         var ct = TestContext.Current.CancellationToken;
         await using var a = await _dataSource!.OpenConnectionAsync(ct);
         await using var tx = await a.BeginTransactionAsync(ct);
@@ -71,18 +69,19 @@ public sealed class PartitionTests : IAsyncLifetime
         using var batchB = TileBuilder.Build(scheme, range, slabB);
 
         var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var validTime = new DateTime(2099, 1, 1, 2, 0, 0, DateTimeKind.Utc);
         await using var conn = await _dataSource!.OpenConnectionAsync(ct);
         await using (var create = new NpgsqlCommand("CREATE TEMP TABLE tile_copy_test (LIKE tile)", conn))
         {
             await create.ExecuteNonQueryAsync(ct);
         }
 
-        var writtenA = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 10, leadMinutes: 120, batchA, ct);
-        var writtenB = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", refTime, runId: 7, parameterId: 11, leadMinutes: 120, batchB, ct);
+        var writtenA = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", validTime, refTime, coverageId: 1, parameterId: 10, batchA, ct);
+        var writtenB = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", validTime, refTime, coverageId: 1, parameterId: 11, batchB, ct);
         Assert.Equal(6UL, writtenA + writtenB);
 
         await using var cmd = new NpgsqlCommand(
-            "SELECT reference_time, run_id, lead_minutes, parameter_id, tile_y, tile_x, level_count, data FROM tile_copy_test ORDER BY parameter_id, tile_y, tile_x", conn);
+            "SELECT valid_time, reference_time, coverage_id, parameter_id, tile_y, tile_x, level_count, data FROM tile_copy_test ORDER BY parameter_id, tile_y, tile_x", conn);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         var expected = new[] { ((short)10, batchA), ((short)11, batchB) }
             .SelectMany(p => p.Item2.Tiles.Select(t => (ParamId: p.Item1, Tile: t)))
@@ -91,9 +90,9 @@ public sealed class PartitionTests : IAsyncLifetime
         while (await reader.ReadAsync(ct))
         {
             var (paramId, tile) = expected[seen++];
-            Assert.Equal(refTime, reader.GetDateTime(0).ToUniversalTime());
-            Assert.Equal(7, reader.GetInt32(1));
-            Assert.Equal((short)120, reader.GetInt16(2));
+            Assert.Equal(validTime, reader.GetDateTime(0).ToUniversalTime());
+            Assert.Equal(refTime, reader.GetDateTime(1).ToUniversalTime());
+            Assert.Equal((short)1, reader.GetInt16(2));
             Assert.Equal(paramId, reader.GetInt16(3));
             Assert.Equal(tile.TileY, reader.GetInt16(4));
             Assert.Equal(tile.TileX, reader.GetInt16(5));
@@ -105,9 +104,8 @@ public sealed class PartitionTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TilePrimaryKey_StartsWithRunIdAndEndsWithReferenceTime()
+    public async Task TilePrimaryKey_StartsWithCoverageParameterValidTime()
     {
-        // D10: inside a daily partition run_id determines reference_time; PK starts with run_id.
         var ct = TestContext.Current.CancellationToken;
         await using var cmd = _dataSource!.CreateCommand("""
             SELECT array_agg(a.attname ORDER BY k.ord)
@@ -117,19 +115,82 @@ public sealed class PartitionTests : IAsyncLifetime
             WHERE i.indrelid = 'tile'::regclass AND i.indisprimary
             """);
         var columns = (string[])(await cmd.ExecuteScalarAsync(ct))!;
-        Assert.Equal(["run_id", "parameter_id", "lead_minutes", "tile_y", "tile_x", "reference_time"], columns);
+        Assert.Equal(["coverage_id", "parameter_id", "valid_time", "tile_y", "tile_x"], columns);
+    }
+
+    [Fact]
+    public async Task TileStore_GetTileReferenceTime_DetectsNewerAndOlderRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var validTime = new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc);
+        var olderRef = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var newerRef = new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc);
+
+        await using var conn = await _dataSource!.OpenConnectionAsync(ct);
+        await EnsurePartitionAsync(conn, validTime, ct);
+
+        var scheme = new TileScheme(2, 2);
+        var range = new CellRange(0, 1, 0, 1);
+        using var slab1 = TestSlabs.Make(range, [1f, 2f, 3f, 4f]);
+        using var batch1 = TileBuilder.Build(scheme, range, slab1);
+        using var slab2 = TestSlabs.Make(range, [10f, 20f, 30f, 40f]);
+        using var batch2 = TileBuilder.Build(scheme, range, slab2);
+
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            Assert.Null(await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct));
+            await TileCopyWriter.CopyAsync(conn, "tile", validTime, olderRef, coverageId: 1, parameterId: 999, batch1, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            var existing = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
+            Assert.Equal(olderRef, existing);
+            await TileStore.DeleteTilesAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
+            await TileCopyWriter.CopyAsync(conn, "tile", validTime, newerRef, coverageId: 1, parameterId: 999, batch2, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        await using (var tx = await conn.BeginTransactionAsync(ct))
+        {
+            var existing = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
+            Assert.Equal(newerRef, existing);
+            Assert.True(existing > olderRef);
+        }
+    }
+
+    [Fact]
+    public async Task StaticTileTable_HasExpectedPrimaryKeyAndLz4Compression()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var pkCmd = _dataSource!.CreateCommand("""
+            SELECT array_agg(a.attname ORDER BY k.ord)
+            FROM pg_index i
+            CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+            WHERE i.indrelid = 'static_tile'::regclass AND i.indisprimary
+            """);
+        var columns = (string[])(await pkCmd.ExecuteScalarAsync(ct))!;
+        Assert.Equal(["coverage_id", "parameter_id", "tile_y", "tile_x"], columns);
+
+        await using var compCmd = _dataSource.CreateCommand("""
+            SELECT attcompression::text
+            FROM pg_attribute
+            WHERE attrelid = 'static_tile'::regclass AND attname = 'data'
+            """);
+        Assert.Equal("l", (string?)await compCmd.ExecuteScalarAsync(ct));
     }
 
     [Fact]
     public async Task VacuumFreezeAnalyze_OnDailyPartition_Succeeds()
     {
-        // D7: verify VACUUM (FREEZE, ANALYZE) runs cleanly on a newly created daily partition and records analyse stats.
         var ct = TestContext.Current.CancellationToken;
         await using var conn = await _dataSource!.OpenConnectionAsync(ct);
-        var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var partition = Weather.Ingest.Ingester.PartitionNameFor(refTime);
+        var validTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var partition = Weather.Ingest.Ingester.PartitionNameFor(validTime);
         Assert.Equal(Partition, partition);
-        await EnsurePartitionAsync(conn, refTime, ct);
+        await EnsurePartitionAsync(conn, validTime, ct);
 
         await using (var vacuum = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn))
         {
@@ -153,10 +214,10 @@ public sealed class PartitionTests : IAsyncLifetime
         Assert.IsNotType<DBNull>(lastAnalyze);
     }
 
-    private static async Task EnsurePartitionAsync(NpgsqlConnection conn, DateTime referenceTime, CancellationToken ct)
+    private static async Task EnsurePartitionAsync(NpgsqlConnection conn, DateTime validTime, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("SELECT ensure_tile_partition($1)", conn);
-        cmd.Parameters.AddWithValue(referenceTime);
+        cmd.Parameters.AddWithValue(validTime);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 

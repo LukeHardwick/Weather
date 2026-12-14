@@ -47,13 +47,13 @@ var app = builder.Build();
 var catalogue = app.Services.GetRequiredService<Catalogue>();
 var backendNames = string.Join(", ", app.Services.GetRequiredService<BackendRegistry>().Names);
 StartupLog.Ready(app.Logger, catalogue.Layout.Coverage.Name, catalogue.Layout.Range.Rows, catalogue.Layout.Range.Cols,
-    catalogue.Parameters.Count, catalogue.Runs.Count, backendNames);
+    catalogue.Parameters.Count, catalogue.ValidTimes.Length, backendNames);
 
 Endpoints.Map(app);
 await app.RunAsync();
 
 internal static partial class StartupLog
 {
-    [LoggerMessage(Level = LogLevel.Information, Message = "Coverage {Coverage}: {Rows}x{Cols} cells, {Parameters} parameters, {Runs} complete run(s). Backends: {Backends}")]
-    public static partial void Ready(ILogger logger, string coverage, int rows, int cols, int parameters, int runs, string backends);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Coverage {Coverage}: {Rows}x{Cols} cells, {Parameters} parameters, {ValidTimes} valid time(s). Backends: {Backends}")]
+    public static partial void Ready(ILogger logger, string coverage, int rows, int cols, int parameters, int validTimes, string backends);
 }

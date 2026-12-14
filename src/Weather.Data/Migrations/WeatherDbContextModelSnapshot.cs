@@ -370,19 +370,15 @@ namespace Weather.Data.Migrations
                     b.ToTable("parameter", (string)null);
                 });
 
-            modelBuilder.Entity("Weather.Data.Tile", b =>
+            modelBuilder.Entity("Weather.Data.StaticTile", b =>
                 {
-                    b.Property<int>("RunId")
-                        .HasColumnType("integer")
-                        .HasColumnName("run_id");
+                    b.Property<short>("CoverageId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("coverage_id");
 
                     b.Property<short>("ParameterId")
                         .HasColumnType("smallint")
                         .HasColumnName("parameter_id");
-
-                    b.Property<short>("LeadMinutes")
-                        .HasColumnType("smallint")
-                        .HasColumnName("lead_minutes");
 
                     b.Property<short>("TileY")
                         .HasColumnType("smallint")
@@ -391,10 +387,6 @@ namespace Weather.Data.Migrations
                     b.Property<short>("TileX")
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
-
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
 
                     b.Property<byte[]>("Data")
                         .IsRequired()
@@ -405,7 +397,55 @@ namespace Weather.Data.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("RunId", "ParameterId", "LeadMinutes", "TileY", "TileX", "ReferenceTime")
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
+                    b.HasKey("CoverageId", "ParameterId", "TileY", "TileX")
+                        .HasName("pk_static_tile");
+
+                    b.HasIndex("ParameterId")
+                        .HasDatabaseName("ix_static_tile_parameter_id");
+
+                    b.ToTable("static_tile", (string)null);
+                });
+
+            modelBuilder.Entity("Weather.Data.Tile", b =>
+                {
+                    b.Property<short>("CoverageId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("coverage_id");
+
+                    b.Property<short>("ParameterId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("parameter_id");
+
+                    b.Property<DateTime>("ValidTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("valid_time");
+
+                    b.Property<short>("TileY")
+                        .HasColumnType("smallint")
+                        .HasColumnName("tile_y");
+
+                    b.Property<short>("TileX")
+                        .HasColumnType("smallint")
+                        .HasColumnName("tile_x");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("data");
+
+                    b.Property<short>("LevelCount")
+                        .HasColumnType("smallint")
+                        .HasColumnName("level_count");
+
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
+                    b.HasKey("CoverageId", "ParameterId", "ValidTime", "TileY", "TileX")
                         .HasName("pk_tile");
 
                     b.ToTable("tile", null, t =>
@@ -510,6 +550,23 @@ namespace Weather.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_parameter_dataset_dataset_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.StaticTile", b =>
+                {
+                    b.HasOne("Weather.Data.Coverage", null)
+                        .WithMany()
+                        .HasForeignKey("CoverageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_static_tile_coverage_coverage_id");
+
+                    b.HasOne("Weather.Data.Parameter", null)
+                        .WithMany()
+                        .HasForeignKey("ParameterId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_static_tile_parameter_parameter_id");
                 });
 
             modelBuilder.Entity("Weather.Data.TileSchemeEntity", b =>

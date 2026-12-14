@@ -7,7 +7,7 @@ using Microsoft.Extensions.Configuration;
 // Closed-loop load test for Weather.ReadHarness: for each backend x pattern x concurrency level, N workers send requests
 // back to back for a fixed time (after a warm-up) at random positions inside the coverage. Reports requests per second
 // and latency percentiles. Settings: appsettings.json "Load" section, overridable on the command line, e.g.
-//   dotnet run -c Release --project tools/Weather.ReadHarness.Load -- --Load:Backends:0=tiles --Load:Concurrency:0=16 --Load:Format=bin
+//   dotnet run -c Release --project tools/Weather.ReadHarness.Load -- --Load:Backends:0=tiles --Load:Concurrency:0=8 --Load:Format=bin
 
 var config = new ConfigurationBuilder()
     .SetBasePath(AppContext.BaseDirectory)
@@ -24,9 +24,16 @@ using var http = new HttpClient(new SocketsHttpHandler { MaxConnectionsPerServer
 
 var coverage = await http.GetFromJsonAsync<CoverageInfo>("/coverage", JsonDefaults.Web)
     ?? throw new InvalidOperationException("The harness returned no coverage.");
-Console.WriteLine($"Harness at {o.BaseUrl}: coverage {coverage.Name}, {coverage.Rows}x{coverage.Cols} cells. Format={o.Format}.");
+var times = await http.GetFromJsonAsync<DateTime[]>("/times", JsonDefaults.Web) ?? [];
+if (times.Length == 0)
+{
+    throw new InvalidOperationException("The harness has no loaded valid times.");
+}
+
+var validTime = o.ValidTime?.ToUniversalTime() ?? times[Math.Min(6, times.Length - 1)].ToUniversalTime();
+Console.WriteLine($"Harness at {o.BaseUrl}: coverage {coverage.Name}, {coverage.Rows}x{coverage.Cols} cells, {times.Length} valid times (sample {validTime:O}). Format={o.Format}.");
 Console.WriteLine();
-Console.WriteLine($"{"backend",-10} {"pattern",-9} {"conc",5} {"req/s",9} {"p50 ms",8} {"p95 ms",8} {"p99 ms",8} {"max ms",8} {"errors",7} {"MB/s",7}");
+Console.WriteLine($"{"backend",-12} {"pattern",-9} {"conc",5} {"req/s",9} {"p50 ms",8} {"p95 ms",8} {"p99 ms",8} {"max ms",8} {"errors",7} {"MB/s",7}");
 
 var results = new List<LoadResult>();
 foreach (var backend in o.Backends)
@@ -35,21 +42,21 @@ foreach (var backend in o.Backends)
     {
         foreach (var concurrency in o.Concurrency)
         {
-            var r = await RunAsync(http, o, coverage, backend, pattern, concurrency);
+            var r = await RunAsync(http, o, coverage, validTime, backend, pattern, concurrency);
             results.Add(r);
             Console.WriteLine(
-                $"{r.Backend,-10} {r.Pattern,-9} {r.Concurrency,5} {r.RequestsPerSecond,9:F1} {r.P50Ms,8:F2} {r.P95Ms,8:F2} {r.P99Ms,8:F2} {r.MaxMs,8:F2} {r.Errors,7} {r.MegabytesPerSecond,7:F1}");
+                $"{r.Backend,-12} {r.Pattern,-9} {r.Concurrency,5} {r.RequestsPerSecond,9:F1} {r.P50Ms,8:F2} {r.P95Ms,8:F2} {r.P99Ms,8:F2} {r.MaxMs,8:F2} {r.Errors,7} {r.MegabytesPerSecond,7:F1}");
         }
     }
 }
 
 var outFile = o.OutputFile ?? $"readharness-load-{DateTime.UtcNow:yyyyMMdd-HHmmss}.json";
-await File.WriteAllTextAsync(outFile, JsonSerializer.Serialize(new { Options = o, Results = results }, JsonDefaults.Indented));
+await File.WriteAllTextAsync(outFile, JsonSerializer.Serialize(new { Options = o, ValidTime = validTime, Results = results }, JsonDefaults.Indented));
 Console.WriteLine();
 Console.WriteLine($"Results written to {Path.GetFullPath(outFile)}");
 return results.Any(r => r.Errors > 0) ? 2 : 0;
 
-static async Task<LoadResult> RunAsync(HttpClient http, LoadOptions o, CoverageInfo cov, string backend, string pattern, int concurrency)
+static async Task<LoadResult> RunAsync(HttpClient http, LoadOptions o, CoverageInfo cov, DateTime validTime, string backend, string pattern, int concurrency)
 {
     var stop = new CancellationTokenSource();
     var measuring = false;
@@ -62,7 +69,7 @@ static async Task<LoadResult> RunAsync(HttpClient http, LoadOptions o, CoverageI
             var stats = new WorkerStats();
             while (!stop.IsCancellationRequested)
             {
-                var url = BuildUrl(o, cov, backend, pattern, rng);
+                var url = BuildUrl(o, cov, validTime, backend, pattern, rng);
                 var start = Stopwatch.GetTimestamp();
                 try
                 {
@@ -118,21 +125,21 @@ static async Task<LoadResult> RunAsync(HttpClient http, LoadOptions o, CoverageI
         all.Sum(s => s.Bytes) / seconds / 1e6);
 }
 
-static string BuildUrl(LoadOptions o, CoverageInfo cov, string backend, string pattern, Random rng)
+static string BuildUrl(LoadOptions o, CoverageInfo cov, DateTime validTime, string backend, string pattern, Random rng)
 {
     var inv = CultureInfo.InvariantCulture;
     var lat = (cov.MinLat + rng.NextDouble() * (cov.MaxLat - cov.MinLat)).ToString("F4", inv);
     var lon = (cov.MinLon + rng.NextDouble() * (cov.MaxLon - cov.MinLon)).ToString("F4", inv);
     var level = o.PressureLevel.ToString(inv);
-    var lead = o.LeadMinutes.ToString(inv);
-    var prefix = $"/{backend}/runs/{o.RunId.ToString(inv)}";
+    var vt = Uri.EscapeDataString(validTime.ToString("O", inv));
+    var prefix = $"/{backend}";
     return pattern switch
     {
         "position" => $"{prefix}/position?parameter={o.PressureParameter}&level={level}&lat={lat}&lon={lon}&format={o.Format}",
         "position-single" => $"{prefix}/position?parameter={o.SingleLevelParameter}&lat={lat}&lon={lon}&format={o.Format}",
-        "profile" => $"{prefix}/profile?parameter={o.PressureParameter}&leadMinutes={lead}&lat={lat}&lon={lon}&format={o.Format}",
-        "area" => $"{prefix}/area?parameter={o.PressureParameter}&level={level}&leadMinutes={lead}&format={o.Format}",
-        "area-single" => $"{prefix}/area?parameter={o.SingleLevelParameter}&leadMinutes={lead}&format={o.Format}",
+        "profile" => $"{prefix}/profile?parameter={o.PressureParameter}&validTime={vt}&lat={lat}&lon={lon}&format={o.Format}",
+        "area" => $"{prefix}/area?parameter={o.PressureParameter}&level={level}&validTime={vt}&format={o.Format}",
+        "area-single" => $"{prefix}/area?parameter={o.SingleLevelParameter}&validTime={vt}&format={o.Format}",
         _ => throw new ArgumentException($"Unknown pattern '{pattern}'. Use position, position-single, profile, area or area-single."),
     };
 }
@@ -150,11 +157,10 @@ internal sealed class LoadOptions
     public int WarmupSeconds { get; set; } = 5;
     public int DurationSeconds { get; set; } = 20;
     public string Format { get; set; } = "json";
-    public int RunId { get; set; } = 1;
     public string SingleLevelParameter { get; set; } = "temperature_at_screen_level";
     public string PressureParameter { get; set; } = "temperature_on_pressure_levels";
     public float PressureLevel { get; set; } = 85000;
-    public int LeadMinutes { get; set; } = 360;
+    public DateTime? ValidTime { get; set; }
     public int Seed { get; set; } = 42;
     public string? OutputFile { get; set; }
 }

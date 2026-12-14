@@ -4,7 +4,6 @@ using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Npgsql;
 using Weather.Core;
 using Weather.Data;
 
@@ -14,7 +13,10 @@ public sealed record IngestSummary(
     string Run, int Concurrency, int Files, int LoadedFiles, int FailedFiles, long SourceBytes, double WallSeconds,
     long ReadMsTotal, long EncodeMsTotal, long DbMsTotal, long FreezeMs, int Tiles, long TileBytes, string Status);
 
-/// <summary>Loads local Met Office NetCDF files into the tile table, one run (reference time) at a time.</summary>
+/// <summary>
+/// Loads local Met Office NetCDF files into the valid-time-keyed <c>tile</c> table and <c>static_tile</c>,
+/// one run (reference time) at a time in chronological order. Newer <c>reference_time</c> always wins on overlap.
+/// </summary>
 public sealed partial class Ingester(
     IDbContextFactory<WeatherDbContext> dbFactory,
     TileStore store,
@@ -22,7 +24,19 @@ public sealed partial class Ingester(
     ILogger<Ingester> logger)
 {
     private const int MaxDbWriters = 4;
+
+    /// <summary>
+    /// Time-invariant terrain parameters emitted only at T+0. Carved out from <see cref="IngestOptions.MinLeadHours"/>
+    /// and stored once per coverage in <c>static_tile</c> rather than duplicated across 6-hourly runs.
+    /// </summary>
+    private static readonly HashSet<string> StaticParameterCodes = new(StringComparer.Ordinal)
+    {
+        "height_of_orography",
+    };
+
     private readonly IngestOptions _options = options.Value;
+
+    public static bool IsStaticParameter(string parameterCode) => StaticParameterCodes.Contains(parameterCode);
 
     public async Task<List<IngestSummary>> RunAsync(string inputDir, CancellationToken ct = default)
     {
@@ -33,17 +47,48 @@ public sealed partial class Ingester(
         }
 
         // Recursive scan: duplicate copies of the same run/parameter/lead (e.g. in a retry/ subfolder)
-        // would race on the same tile rows (review item B5). Refuse before changing anything.
+        // would race on the same tile rows. Refuse before changing anything.
         var duplicates = FindDuplicates(files);
         if (duplicates.Count > 0)
         {
             throw new InvalidOperationException(DescribeDuplicates(duplicates));
         }
 
+        await using var db = await dbFactory.CreateDbContextAsync(ct);
+        var layout = await CoverageLayout.LoadAsync(db, _options.Coverage, ct);
+
+        // Serialise concurrent ingests targeting the same (dataset, coverage) so overlapping runs
+        // cannot race on valid_time overwrites, static_tile inserts, or model_run status transitions.
+        await using var coverageLockConn = await store.AcquireRunLockAsync(
+            $"weather_coverage:{layout.Dataset.Id}:{layout.Coverage.Id}", ct);
+
         var summaries = new List<IngestSummary>();
+        var touchedPartitions = new HashSet<string>(StringComparer.Ordinal);
         foreach (var run in files.GroupBy(f => f.ReferenceTime).OrderBy(g => g.Key))
         {
-            summaries.Add(await IngestRunAsync(run.Key, [.. run], ct));
+            var summary = await IngestRunAsync(db, layout, run.Key, [.. run], touchedPartitions, ct);
+            summaries.Add(summary);
+        }
+
+        // Freeze and analyse each touched valid_time partition once after the batch completes, before a checkpoint
+        // can turn pages into full-page images. Reported separately in FreezeMs so WallSeconds measures load time only.
+        if (_options.FreezeAfterLoad && touchedPartitions.Count > 0 && summaries.Any(s => s.LoadedFiles > 0 && s.Status == "complete"))
+        {
+            long totalFreezeMs = 0;
+            foreach (var partition in touchedPartitions.Order(StringComparer.Ordinal))
+            {
+                totalFreezeMs += await FreezePartitionAsync(partition, ct);
+            }
+
+            if (totalFreezeMs > 0)
+            {
+                summaries[^1] = summaries[^1] with { FreezeMs = totalFreezeMs };
+            }
+        }
+
+        foreach (var summary in summaries)
+        {
+            LogRunDone(summary);
         }
 
         return summaries;
@@ -56,17 +101,25 @@ public sealed partial class Ingester(
                 .OfType<MetOfficeFileName>(),
             options).ToList();
 
-    /// <summary>Applies the configured MaxLeadHours and Parameters filters (shared by ingest and verify; review item B6).</summary>
+    /// <summary>
+    /// Applies the configured MinLeadHours, MaxLeadHours, and Parameters filters (shared by ingest and verify).
+    /// Static parameters (such as <c>height_of_orography</c>, emitted only at T+0) bypass <see cref="IngestOptions.MinLeadHours"/>
+    /// so the operational T+1..T+6 window still captures terrain height.
+    /// </summary>
     internal static IEnumerable<MetOfficeFileName> FilterFiles(IEnumerable<MetOfficeFileName> files, IngestOptions options)
     {
         var requested = options.Parameters.Count > 0 ? options.Parameters : null;
+        var minLeadMinutes = options.MinLeadHours * 60;
         var maxLeadMinutes = options.MaxLeadHours * 60;
         return files
-            .Where(f => maxLeadMinutes is null || f.LeadMinutes <= maxLeadMinutes)
-            .Where(f => requested is null || requested.Contains(f.ParameterCode));
+            .Where(f => requested is null || requested.Contains(f.ParameterCode))
+            .Where(f => IsStaticParameter(f.ParameterCode)
+                ? f.LeadMinutes == 0
+                : (minLeadMinutes is null || f.LeadMinutes >= minLeadMinutes)
+                    && (maxLeadMinutes is null || f.LeadMinutes <= maxLeadMinutes));
     }
 
-    /// <summary>Groups of files that represent the same run, parameter and lead time (review item B5).</summary>
+    /// <summary>Groups of files that represent the same run, parameter and lead time.</summary>
     internal static List<List<MetOfficeFileName>> FindDuplicates(IEnumerable<MetOfficeFileName> files) =>
     [
         .. files
@@ -89,26 +142,29 @@ public sealed partial class Ingester(
             string.Join(Environment.NewLine, lines) + more;
     }
 
-    private async Task<IngestSummary> IngestRunAsync(DateTime referenceTime, List<MetOfficeFileName> files, CancellationToken ct)
+    private async Task<IngestSummary> IngestRunAsync(
+        WeatherDbContext db,
+        CoverageLayout layout,
+        DateTime referenceTime,
+        List<MetOfficeFileName> files,
+        HashSet<string> touchedPartitions,
+        CancellationToken ct)
     {
         var wall = Stopwatch.StartNew();
-        await using var db = await dbFactory.CreateDbContextAsync(ct);
-        var layout = await CoverageLayout.LoadAsync(db, _options.Coverage, ct);
         var (dataset, coverage, scheme, range) = (layout.Dataset, layout.Coverage, layout.Scheme, layout.Range);
         var sizes = files.ToDictionary(f => f.Path, f => new FileInfo(f.Path).Length);
         var runName = MetOfficeFileName.FormatTime(referenceTime);
         var sourceBytes = sizes.Values.Sum();
         LogRunStart(runName, coverage.Name, range.Rows, range.Cols, layout.TilesPerField, files.Count, sourceBytes / 1e9);
 
-        // Serialise concurrent ingests targeting the same (dataset, coverage, reference_time) so they cannot race
-        // on model_run creation or flip a partially loaded run to "complete".
-        await using var runLockConn = await store.AcquireRunLockAsync($"weather_run:{dataset.Id}:{coverage.Id}:{referenceTime:O}", ct);
-
-        // Files already loaded for this run are skipped, so a re-run or incremental load only processes new files.
+        // Files already loaded (or superseded by a newer run) are skipped so re-runs only process new/failed files.
         var run = await db.ModelRuns.SingleOrDefaultAsync(r => r.DatasetId == dataset.Id && r.ReferenceTime == referenceTime && r.CoverageId == coverage.Id, ct);
         var done = run is null
             ? []
-            : (await db.IngestedFiles.Where(f => f.RunId == run.Id && f.Status == "ok").Select(f => f.FileName).ToListAsync(ct)).ToHashSet();
+            : (await db.IngestedFiles.AsNoTracking()
+                .Where(f => f.RunId == run.Id && (f.Status == "ok" || f.Status == "superseded"))
+                .Select(f => f.FileName)
+                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
 
         var pending = files
             .Where(f => !done.Contains(Path.GetFileName(f.Path)))
@@ -116,15 +172,15 @@ public sealed partial class Ingester(
             .ToList();
 
         var concurrency = _options.EffectiveConcurrency;
-        var isFiltered = _options.Parameters.Count > 0 || _options.MaxLeadHours is not null;
 
-        // If every file in this input is already loaded, do not flip a complete run back to
-        // "loading" or overwrite CompletedAt; and never mark a "loading" run complete from a filtered no-op.
+        // If every matching file is already loaded, keep a complete run untouched or heal a previously failed run
+        // whose failed files have since been resolved.
         if (run is not null && pending.Count == 0)
         {
-            if (run.Status != "complete" && !isFiltered)
+            if (run.Status != "complete")
             {
-                var remainingFailed = await db.IngestedFiles.AnyAsync(f => f.RunId == run.Id && f.Status != "ok", ct);
+                var remainingFailed = await db.IngestedFiles.AsNoTracking()
+                    .AnyAsync(f => f.RunId == run.Id && f.Status == "failed", ct);
                 var status = DetermineRunStatus(0, remainingFailed);
                 if (run.Status != status)
                 {
@@ -139,15 +195,12 @@ public sealed partial class Ingester(
             }
 
             LogFilesPlanned(0, done.Count);
-            var noop = new IngestSummary(
+            return new IngestSummary(
                 runName, concurrency, files.Count, 0, 0, sourceBytes, wall.Elapsed.TotalSeconds,
                 0, 0, 0, 0, 0, 0, run.Status);
-            LogRunDone(noop);
-            return noop;
         }
 
-        // Register (or reuse) the run and make sure its partition exists.
-        var isNewRun = run is null;
+        // Register (or reuse) the run. Keep an already-complete run visible as "complete" during incremental top-ups.
         var maxLead = files.Max(f => f.LeadHours);
         if (run is null)
         {
@@ -156,20 +209,37 @@ public sealed partial class Ingester(
         }
         else
         {
-            run.Status = "loading";
+            if (run.Status != "complete")
+            {
+                run.Status = "loading";
+            }
+
             run.MaxLeadHours = Math.Max(run.MaxLeadHours, maxLead);
         }
 
         await db.SaveChangesAsync(ct);
-        await store.EnsureTilePartitionAsync(referenceTime, ct);
+
+        // Ensure a daily partition exists for every UTC day of valid_time touched by pending dynamic files
+        // (e.g. 18Z T+6 writes valid_time = next-day 00:00Z).
+        var validDays = pending
+            .Where(f => !IsStaticParameter(f.ParameterCode))
+            .Select(f => DateTime.SpecifyKind(f.ValidTime.ToUniversalTime().Date, DateTimeKind.Utc))
+            .Distinct()
+            .OrderBy(d => d)
+            .ToList();
+        foreach (var day in validDays)
+        {
+            await store.EnsureTilePartitionAsync(day, ct);
+        }
 
         LogFilesPlanned(pending.Count, done.Count);
         var parameters = await RegisterParametersAsync(db, store, dataset.Id, pending, ct);
 
         // Up to `concurrency` files decoded/encoded in parallel; database writes are capped at `MaxDbWriters`
-        // (review item P8) to avoid PostgreSQL writer contention.
+        // to avoid PostgreSQL writer contention.
         using var dbWriters = new SemaphoreSlim(Math.Min(MaxDbWriters, concurrency));
         var metrics = new ConcurrentBag<FileMetric>();
+        var runPartitions = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
         var completed = 0;
         var failures = 0;
         await Parallel.ForEachAsync(pending, new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = ct }, async (file, token) =>
@@ -177,7 +247,7 @@ public sealed partial class Ingester(
             var dbTime = new Stopwatch();
             try
             {
-                var m = await ProcessFileAsync(file, run, isNewRun, parameters, range, scheme, sizes[file.Path], dbWriters, dbTime, token);
+                var m = await ProcessFileAsync(file, run, coverage.Id, parameters, range, scheme, sizes[file.Path], dbWriters, dbTime, runPartitions, token);
                 metrics.Add(m);
                 var fileDone = Interlocked.Increment(ref completed);
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Tiles);
@@ -191,41 +261,35 @@ public sealed partial class Ingester(
             }
         });
 
-        // Only a fully loaded run with no remaining failed files is marked complete (review item C5).
+        foreach (var partition in runPartitions.Keys)
+        {
+            touchedPartitions.Add(partition);
+        }
+
+        // Only a run with no remaining failed files is marked complete.
         var hasRemainingFailed = failures > 0
-            || await db.IngestedFiles.AnyAsync(f => f.RunId == run.Id && f.Status != "ok", ct);
+            || await db.IngestedFiles.AsNoTracking().AnyAsync(f => f.RunId == run.Id && f.Status == "failed", ct);
         run.Status = DetermineRunStatus(failures, hasRemainingFailed);
         run.CompletedAt = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
         wall.Stop();
 
-        // Freeze and analyse straight after load, before a checkpoint can turn pages into full-page images (review item D7).
-        // Reported separately in FreezeMs so WallSeconds measures load time only.
-        long freezeMs = 0;
-        if (_options.FreezeAfterLoad && pending.Count > 0 && run.Status == "complete")
-        {
-            freezeMs = await FreezePartitionAsync(referenceTime, ct);
-        }
-
-        var summary = new IngestSummary(
+        return new IngestSummary(
             runName, concurrency, files.Count, completed, failures, sourceBytes, wall.Elapsed.TotalSeconds,
             metrics.Sum(m => (long)m.ReadMs), metrics.Sum(m => (long)m.EncodeMs), metrics.Sum(m => (long)m.DbMs),
-            freezeMs, metrics.Sum(m => m.Tiles), metrics.Sum(m => m.TileBytes), run.Status);
-        LogRunDone(summary);
-        return summary;
+            0, metrics.Sum(m => m.Tiles), metrics.Sum(m => m.TileBytes), run.Status);
     }
 
-    internal static string PartitionNameFor(DateTime referenceTime)
+    internal static string PartitionNameFor(DateTime timestamp)
     {
-        var utc = referenceTime.Kind == DateTimeKind.Unspecified
-            ? DateTime.SpecifyKind(referenceTime, DateTimeKind.Utc)
-            : referenceTime.ToUniversalTime();
+        var utc = timestamp.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)
+            : timestamp.ToUniversalTime();
         return string.Create(CultureInfo.InvariantCulture, $"tile_{utc:yyyyMMdd}");
     }
 
-    internal async Task<long> FreezePartitionAsync(DateTime referenceTime, CancellationToken ct)
+    internal async Task<long> FreezePartitionAsync(string partition, CancellationToken ct)
     {
-        var partition = PartitionNameFor(referenceTime);
         var sw = Stopwatch.StartNew();
         try
         {
@@ -234,7 +298,7 @@ public sealed partial class Ingester(
             LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
             return sw.ElapsedMilliseconds;
         }
-        catch (NpgsqlException ex)
+        catch (Exception ex) when (ex is Npgsql.NpgsqlException)
         {
             // The run is already committed and marked complete; don't abort summary output or remaining runs.
             LogPartitionFreezeFailed(ex, partition);
@@ -247,14 +311,14 @@ public sealed partial class Ingester(
 
     /// <summary>
     /// Adds a parameter row for every parameter code that has none yet, from the metadata of one of its files,
-    /// before any file runs; workers then only read the returned map. Another ingest may add the same code at the
-    /// same time (review item B2), so rows go in with ON CONFLICT DO NOTHING and the ids are read back afterwards.
+    /// before any file runs; workers then only read the returned map. Missing parameters are inserted in one batch
+    /// with ON CONFLICT DO NOTHING and read back afterwards.
     /// </summary>
     private static async Task<Dictionary<string, (short Id, int LevelCount)>> RegisterParametersAsync(
         WeatherDbContext db, TileStore store, short datasetId, List<MetOfficeFileName> files, CancellationToken ct)
     {
         var known = await LoadParametersAsync(db, datasetId, ct);
-        var missing = false;
+        var toInsert = new List<(string Code, FieldInfo Info)>();
         foreach (var group in files.Where(f => !known.ContainsKey(f.ParameterCode)).GroupBy(f => f.ParameterCode))
         {
             FieldInfo? info = null;
@@ -271,23 +335,25 @@ public sealed partial class Ingester(
                 }
             }
 
-            if (info is null)
+            if (info is not null)
             {
-                continue;
+                toInsert.Add((group.Key, info));
             }
-
-            missing = true;
-            await store.InsertParameterIfMissingAsync(
-                datasetId, group.Key, info.VariableName, info.StandardName ?? info.LongName,
-                info.Units, info.CellMethods, info.LevelType.ToDbName(), info.Levels, ct);
         }
 
-        // Read back even when every insert was skipped: then another ingest added the rows, with its own ids.
-        return missing ? await LoadParametersAsync(db, datasetId, ct) : known;
+        if (toInsert.Count == 0)
+        {
+            return known;
+        }
+
+        await store.InsertParametersIfMissingAsync(datasetId, toInsert, ct);
+
+        // Read back even when every insert was skipped: another ingest may have added the rows with its own ids.
+        return await LoadParametersAsync(db, datasetId, ct);
     }
 
     private static Task<Dictionary<string, (short Id, int LevelCount)>> LoadParametersAsync(WeatherDbContext db, short datasetId, CancellationToken ct) =>
-        db.Parameters
+        db.Parameters.AsNoTracking()
             .Where(p => p.DatasetId == datasetId)
             .ToDictionaryAsync(p => p.Code, p => (p.Id, Math.Max(1, p.Levels.Length)), ct);
 
@@ -322,9 +388,18 @@ public sealed partial class Ingester(
         return bands;
     }
 
-    private async Task<FileMetric> ProcessFileAsync(MetOfficeFileName file, ModelRun run, bool isNewRun,
+    private async Task<FileMetric> ProcessFileAsync(
+        MetOfficeFileName file,
+        ModelRun run,
+        short coverageId,
         Dictionary<string, (short Id, int LevelCount)> parameters,
-        CellRange range, TileScheme scheme, long sizeBytes, SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
+        CellRange range,
+        TileScheme scheme,
+        long sizeBytes,
+        SemaphoreSlim dbWriters,
+        Stopwatch dbTime,
+        ConcurrentDictionary<string, byte> runPartitions,
+        CancellationToken ct)
     {
         if (!parameters.TryGetValue(file.ParameterCode, out var param))
         {
@@ -332,28 +407,47 @@ public sealed partial class Ingester(
         }
 
         var (parameterId, levelCount) = param;
-        var leadMinutes = checked((short)file.LeadMinutes);
-        var bands = SplitBands(range, scheme, levelCount);
+        var fileName = Path.GetFileName(file.Path);
 
+        if (IsStaticParameter(file.ParameterCode))
+        {
+            return await ProcessStaticFileAsync(file, fileName, run, coverageId, parameterId, range, scheme, sizeBytes, dbWriters, dbTime, ct);
+        }
+
+        var bands = SplitBands(range, scheme, levelCount);
         if (bands.Count == 1)
         {
             // Small enough for one slab (MissionLand and single-level World): read/encode outside dbWriters for full read parallelism.
             var (batch, readElapsedMs, encodeElapsedMs) = await Task.Run(() => ReadAndEncodeFile(file.Path, range, scheme), ct);
             using (batch)
             {
+                var writtenTiles = 0;
+                long writtenBytes = 0;
                 await dbWriters.WaitAsync(ct);
                 try
                 {
                     dbTime.Start();
                     await using var conn = await store.OpenConnectionAsync(ct);
                     await using var tx = await conn.BeginTransactionAsync(ct);
-                    if (!isNewRun)
+                    var existingRef = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId, parameterId, file.ValidTime, ct);
+                    if (existingRef > run.ReferenceTime)
                     {
-                        await TileStore.DeleteTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                        await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "superseded", ct);
+                    }
+                    else
+                    {
+                        if (existingRef is not null)
+                        {
+                            await TileStore.DeleteTilesAsync(conn, tx, coverageId, parameterId, file.ValidTime, ct);
+                        }
+
+                        await TileCopyWriter.CopyAsync(conn, "tile", file.ValidTime, run.ReferenceTime, coverageId, parameterId, batch, ct);
+                        await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "ok", ct);
+                        runPartitions.TryAdd(PartitionNameFor(file.ValidTime), 0);
+                        writtenTiles = batch.Count;
+                        writtenBytes = batch.TotalDataBytes;
                     }
 
-                    await TileCopyWriter.CopyAsync(conn, "tile", run.ReferenceTime, run.Id, parameterId, leadMinutes, batch, ct);
-                    await TileStore.CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
                     dbTime.Stop();
                 }
                 finally
@@ -362,11 +456,12 @@ public sealed partial class Ingester(
                 }
 
                 return new FileMetric(readElapsedMs, encodeElapsedMs,
-                    (int)dbTime.ElapsedMilliseconds, batch.Count, batch.TotalDataBytes);
+                    (int)dbTime.ElapsedMilliseconds, writtenTiles, writtenBytes);
             }
         }
 
-        // Large multi-level field (e.g. World): stream 128-row bands straight into one COPY so peak RAM stays ~50 MiB/writer.
+        // Large multi-level field (e.g. World): stream 128-row bands straight into one COPY transaction so peak RAM
+        // stays ~50 MiB/writer rather than materialising the whole ~730 MiB field before writing.
         var readMs = 0L;
         var encodeMs = 0L;
         var tileCount = 0;
@@ -376,12 +471,21 @@ public sealed partial class Ingester(
         {
             await using var conn = await store.OpenConnectionAsync(ct);
             await using var tx = await conn.BeginTransactionAsync(ct);
-            if (!isNewRun)
+            dbTime.Start();
+            var existingRef = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId, parameterId, file.ValidTime, ct);
+            if (existingRef > run.ReferenceTime)
             {
-                dbTime.Start();
-                await TileStore.DeleteTilesAsync(conn, tx, run.ReferenceTime, run.Id, parameterId, leadMinutes, ct);
+                await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "superseded", ct);
                 dbTime.Stop();
+                return new FileMetric(0, 0, (int)dbTime.ElapsedMilliseconds, 0, 0);
             }
+
+            if (existingRef is not null)
+            {
+                await TileStore.DeleteTilesAsync(conn, tx, coverageId, parameterId, file.ValidTime, ct);
+            }
+
+            dbTime.Stop();
 
             using var nc = NetCdfFieldReader.Open(file.Path);
             await using (var importer = await TileCopyWriter.BeginCopyAsync(conn, "tile", ct))
@@ -401,7 +505,7 @@ public sealed partial class Ingester(
                     tileBytes += batch.TotalDataBytes;
 
                     dbTime.Start();
-                    await TileCopyWriter.WriteBatchAsync(importer, run.ReferenceTime, run.Id, parameterId, leadMinutes, batch, ct);
+                    await TileCopyWriter.WriteBatchAsync(importer, file.ValidTime, run.ReferenceTime, coverageId, parameterId, batch, ct);
                     dbTime.Stop();
                 }
 
@@ -411,7 +515,8 @@ public sealed partial class Ingester(
             }
 
             dbTime.Start();
-            await TileStore.CompleteFileTxAsync(conn, tx, run.Id, Path.GetFileName(file.Path), sizeBytes, ct);
+            await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "ok", ct);
+            runPartitions.TryAdd(PartitionNameFor(file.ValidTime), 0);
             dbTime.Stop();
         }
         finally
@@ -420,6 +525,60 @@ public sealed partial class Ingester(
         }
 
         return new FileMetric((int)readMs, (int)encodeMs, (int)dbTime.ElapsedMilliseconds, tileCount, tileBytes);
+    }
+
+    private async Task<FileMetric> ProcessStaticFileAsync(
+        MetOfficeFileName file,
+        string fileName,
+        ModelRun run,
+        short coverageId,
+        short parameterId,
+        CellRange range,
+        TileScheme scheme,
+        long sizeBytes,
+        SemaphoreSlim dbWriters,
+        Stopwatch dbTime,
+        CancellationToken ct)
+    {
+        var (batch, readElapsedMs, encodeElapsedMs) = await Task.Run(() => ReadAndEncodeFile(file.Path, range, scheme), ct);
+        using (batch)
+        {
+            var writtenTiles = 0;
+            long writtenBytes = 0;
+            await dbWriters.WaitAsync(ct);
+            try
+            {
+                dbTime.Start();
+                await using var conn = await store.OpenConnectionAsync(ct);
+                await using var tx = await conn.BeginTransactionAsync(ct);
+                var existingRef = await TileStore.GetStaticTileReferenceTimeAsync(conn, tx, coverageId, parameterId, ct);
+                if (existingRef is not null && existingRef != run.ReferenceTime)
+                {
+                    // Static terrain is already populated for this coverage; don't duplicate or rewrite on every 6h run.
+                    await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "superseded", ct);
+                }
+                else
+                {
+                    if (existingRef is not null)
+                    {
+                        await TileStore.DeleteStaticTilesAsync(conn, tx, coverageId, parameterId, ct);
+                    }
+
+                    await TileCopyWriter.CopyStaticAsync(conn, coverageId, parameterId, run.ReferenceTime, batch, ct);
+                    await TileStore.CompleteFileTxAsync(conn, tx, run.Id, fileName, sizeBytes, status: "ok", ct);
+                    writtenTiles = batch.Count;
+                    writtenBytes = batch.TotalDataBytes;
+                }
+
+                dbTime.Stop();
+            }
+            finally
+            {
+                dbWriters.Release();
+            }
+
+            return new FileMetric(readElapsedMs, encodeElapsedMs, (int)dbTime.ElapsedMilliseconds, writtenTiles, writtenBytes);
+        }
     }
 
     internal static (TileBatch Batch, int ReadElapsedMs, int EncodeElapsedMs) ReadAndEncodeFile(
@@ -444,7 +603,7 @@ public sealed partial class Ingester(
         {
             await store.RecordFileFailureAsync(runId, Path.GetFileName(file.Path), sizeBytes, error);
         }
-        catch (NpgsqlException ex)
+        catch (Npgsql.NpgsqlException ex)
         {
             LogFailureNotRecorded(ex);
         }

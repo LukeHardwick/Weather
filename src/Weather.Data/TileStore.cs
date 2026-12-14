@@ -1,13 +1,19 @@
+using System.Text.RegularExpressions;
 using Npgsql;
+using NpgsqlTypes;
+using Weather.Core;
 
 namespace Weather.Data;
 
 /// <summary>
-/// Data-layer operations on the partitioned <c>tile</c> table and ingest bookkeeping that use PostgreSQL
-/// features outside EF Core (advisory locks, partition creation, binary COPY transactions, upsert, VACUUM).
+/// Data-layer operations on the partitioned <c>tile</c> table, <c>static_tile</c>, and ingest bookkeeping
+/// that use PostgreSQL features outside EF Core (advisory locks, partition creation, binary COPY transactions,
+/// newer-run-wins checks, upsert, VACUUM).
 /// </summary>
-public sealed class TileStore(NpgsqlDataSource dataSource)
+public sealed partial class TileStore(NpgsqlDataSource dataSource)
 {
+    private const int RunLockNamespace = 1;
+
     private const string UpsertFileSql = """
         INSERT INTO ingested_file (run_id, file_name, size_bytes, status, error, processed_at)
         VALUES ($1, $2, $3, $4, $5, now())
@@ -15,18 +21,29 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
             status = EXCLUDED.status, error = EXCLUDED.error, processed_at = now()
         """;
 
+    private const string InsertParameterSql = """
+        INSERT INTO parameter (dataset_id, code, variable_name, standard_name, units, cell_methods, level_type, levels)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT (dataset_id, code) DO NOTHING
+        """;
+
+    [GeneratedRegex(@"^tile_\d{8}$")]
+    private static partial Regex PartitionNamePattern();
+
     public ValueTask<NpgsqlConnection> OpenConnectionAsync(CancellationToken ct = default) =>
         dataSource.OpenConnectionAsync(ct);
 
     /// <summary>
-    /// Acquires a session-scoped PostgreSQL advisory lock. Dispose the returned connection to release it.
+    /// Acquires a session-scoped PostgreSQL advisory lock in the run-ingest lock namespace.
+    /// Dispose the returned connection to release it.
     /// </summary>
     public async Task<NpgsqlConnection> AcquireRunLockAsync(string lockKey, CancellationToken ct = default)
     {
         var conn = await dataSource.OpenConnectionAsync(ct);
         try
         {
-            await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock(hashtext($1))", conn);
+            await using var cmd = new NpgsqlCommand("SELECT pg_advisory_lock($1, hashtext($2))", conn);
+            cmd.Parameters.AddWithValue(RunLockNamespace);
             cmd.Parameters.AddWithValue(lockKey);
             await cmd.ExecuteNonQueryAsync(ct);
             return conn;
@@ -38,63 +55,121 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
         }
     }
 
-    public async Task EnsureTilePartitionAsync(DateTime referenceTime, CancellationToken ct = default)
+    public async Task EnsureTilePartitionAsync(DateTime validTime, CancellationToken ct = default)
     {
         await using var cmd = dataSource.CreateCommand("SELECT ensure_tile_partition($1)");
-        cmd.Parameters.AddWithValue(referenceTime);
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = validTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task InsertParameterIfMissingAsync(
+    /// <summary>Batches parameter registrations into a single round-trip with ON CONFLICT DO NOTHING.</summary>
+    public async Task InsertParametersIfMissingAsync(
         short datasetId,
-        string code,
-        string variableName,
-        string? standardName,
-        string units,
-        string? cellMethods,
-        string levelType,
-        float[] levels,
+        IReadOnlyList<(string Code, FieldInfo Info)> parameters,
         CancellationToken ct = default)
     {
-        await using var cmd = dataSource.CreateCommand("""
-            INSERT INTO parameter (dataset_id, code, variable_name, standard_name, units, cell_methods, level_type, levels)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-            ON CONFLICT (dataset_id, code) DO NOTHING
-            """);
-        cmd.Parameters.AddWithValue(datasetId);
-        cmd.Parameters.AddWithValue(code);
-        cmd.Parameters.AddWithValue(variableName);
-        cmd.Parameters.AddWithValue((object?)standardName ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(units);
-        cmd.Parameters.AddWithValue((object?)cellMethods ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(levelType);
-        cmd.Parameters.AddWithValue(levels);
-        await cmd.ExecuteNonQueryAsync(ct);
+        if (parameters.Count == 0)
+        {
+            return;
+        }
+
+        await using var batch = dataSource.CreateBatch();
+        foreach (var (code, info) in parameters)
+        {
+            var cmd = new NpgsqlBatchCommand(InsertParameterSql);
+            cmd.Parameters.AddWithValue(datasetId);
+            cmd.Parameters.AddWithValue(code);
+            cmd.Parameters.AddWithValue(info.VariableName);
+            cmd.Parameters.AddWithValue((object?)(info.StandardName ?? info.LongName) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue(info.Units);
+            cmd.Parameters.AddWithValue((object?)info.CellMethods ?? DBNull.Value);
+            cmd.Parameters.AddWithValue(info.LevelType.ToDbName());
+            cmd.Parameters.AddWithValue(info.Levels);
+            batch.BatchCommands.Add(cmd);
+        }
+
+        await batch.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Returns the <c>reference_time</c> of any existing tiles for <c>(coverageId, parameterId, validTime)</c>,
+    /// or <c>null</c> if none are stored yet. Uses the leading PK prefix for a single index probe.
+    /// </summary>
+    public static async Task<DateTime?> GetTileReferenceTimeAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        short coverageId,
+        short parameterId,
+        DateTime validTime,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT reference_time FROM tile WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3 LIMIT 1",
+            conn, tx);
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
+        cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = validTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is DateTime dt ? dt.ToUniversalTime() : null;
     }
 
     public static async Task DeleteTilesAsync(
         NpgsqlConnection conn,
         NpgsqlTransaction tx,
-        DateTime referenceTime,
-        int runId,
+        short coverageId,
         short parameterId,
-        short leadMinutes,
+        DateTime validTime,
         CancellationToken ct = default)
     {
         await using var del = new NpgsqlCommand(
-            "DELETE FROM tile WHERE reference_time = $1 AND run_id = $2 AND parameter_id = $3 AND lead_minutes = $4",
+            "DELETE FROM tile WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3",
             conn, tx);
-        del.Parameters.AddWithValue(referenceTime);
-        del.Parameters.AddWithValue(runId);
-        del.Parameters.AddWithValue(parameterId);
-        del.Parameters.AddWithValue(leadMinutes);
+        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
+        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
+        del.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = validTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
         await del.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>
-    /// Marks a file "ok" in <c>ingested_file</c> and commits the file's tile transaction.
+    /// Returns the <c>reference_time</c> of any existing static tiles for <c>(coverageId, parameterId)</c>,
+    /// or <c>null</c> if none are stored yet.
+    /// </summary>
+    public static async Task<DateTime?> GetStaticTileReferenceTimeAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        short coverageId,
+        short parameterId,
+        CancellationToken ct = default)
+    {
+        await using var cmd = new NpgsqlCommand(
+            "SELECT reference_time FROM static_tile WHERE coverage_id = $1 AND parameter_id = $2 LIMIT 1",
+            conn, tx);
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
+        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is DateTime dt ? dt.ToUniversalTime() : null;
+    }
+
+    public static async Task DeleteStaticTilesAsync(
+        NpgsqlConnection conn,
+        NpgsqlTransaction tx,
+        short coverageId,
+        short parameterId,
+        CancellationToken ct = default)
+    {
+        await using var del = new NpgsqlCommand(
+            "DELETE FROM static_tile WHERE coverage_id = $1 AND parameter_id = $2",
+            conn, tx);
+        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
+        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
+        await del.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// Marks a file in <c>ingested_file</c> (default <c>"ok"</c>, or <c>"superseded"</c> when a newer run
+    /// already owns the slot) and commits the file's transaction.
     /// Batches <c>SET LOCAL synchronous_commit = off</c> to avoid per-file WAL fsync stalls; a file lost in a crash
-    /// is not marked "ok" and is safely reloaded on the next run.
+    /// is not marked complete and is safely reloaded on the next run.
     /// </summary>
     public static async Task CompleteFileTxAsync(
         NpgsqlConnection conn,
@@ -102,6 +177,7 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
         int runId,
         string fileName,
         long sizeBytes,
+        string status = "ok",
         CancellationToken ct = default)
     {
         await using (var batch = new NpgsqlBatch(conn, tx))
@@ -111,7 +187,7 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
             upsert.Parameters.AddWithValue(runId);
             upsert.Parameters.AddWithValue(fileName);
             upsert.Parameters.AddWithValue(sizeBytes);
-            upsert.Parameters.AddWithValue("ok");
+            upsert.Parameters.AddWithValue(status);
             upsert.Parameters.AddWithValue(DBNull.Value);
             batch.BatchCommands.Add(upsert);
             await batch.ExecuteNonQueryAsync(ct);
@@ -134,6 +210,11 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
 
     public async Task FreezePartitionAsync(string partition, CancellationToken ct = default)
     {
+        if (!PartitionNamePattern().IsMatch(partition))
+        {
+            throw new ArgumentException($"Invalid tile partition name '{partition}'.", nameof(partition));
+        }
+
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn)
         {

@@ -24,17 +24,17 @@ namespace Weather.Benchmarks.Migrations
 
             modelBuilder.Entity("Weather.Benchmarks.BenchTile", b =>
                 {
-                    b.Property<int>("RunId")
-                        .HasColumnType("integer")
-                        .HasColumnName("run_id");
+                    b.Property<short>("CoverageId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("coverage_id");
 
                     b.Property<short>("ParameterId")
                         .HasColumnType("smallint")
                         .HasColumnName("parameter_id");
 
-                    b.Property<short>("LeadMinutes")
-                        .HasColumnType("smallint")
-                        .HasColumnName("lead_minutes");
+                    b.Property<DateTime>("ValidTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("valid_time");
 
                     b.Property<short>("TileY")
                         .HasColumnType("smallint")
@@ -43,10 +43,6 @@ namespace Weather.Benchmarks.Migrations
                     b.Property<short>("TileX")
                         .HasColumnType("smallint")
                         .HasColumnName("tile_x");
-
-                    b.Property<DateTime>("ReferenceTime")
-                        .HasColumnType("timestamp with time zone")
-                        .HasColumnName("reference_time");
 
                     b.Property<byte[]>("Data")
                         .IsRequired()
@@ -57,7 +53,11 @@ namespace Weather.Benchmarks.Migrations
                         .HasColumnType("smallint")
                         .HasColumnName("level_count");
 
-                    b.HasKey("RunId", "ParameterId", "LeadMinutes", "TileY", "TileX", "ReferenceTime")
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
+                    b.HasKey("CoverageId", "ParameterId", "ValidTime", "TileY", "TileX")
                         .HasName("pk_bench_tile");
 
                     b.ToTable("bench_tile", (string)null);

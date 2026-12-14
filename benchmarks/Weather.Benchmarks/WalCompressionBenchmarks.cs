@@ -116,8 +116,15 @@ internal sealed class WalMeter
 
     public static async Task LoadDayAsync(string connectionString)
     {
-        // Keep load and freeze separate in the WAL compression benchmarks.
-        await using var services = BenchServices.Build(new() { [nameof(IngestOptions.FreezeAfterLoad)] = "false" }, connectionString);
+        // Keep load and freeze separate in the WAL compression benchmarks, loading the full benchmark day.
+        await using var services = BenchServices.Build(
+            new()
+            {
+                [nameof(IngestOptions.FreezeAfterLoad)] = "false",
+                [nameof(IngestOptions.MinLeadHours)] = "0",
+                [nameof(IngestOptions.MaxLeadHours)] = "24",
+            },
+            connectionString);
         var summaries = await services.GetRequiredService<Ingester>().RunAsync(BenchServices.RawDir);
         if (summaries.Count == 0 || summaries.Any(s => s.Status != "complete"))
         {
