@@ -16,8 +16,8 @@ public class DecodeBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        var dir = BenchServices.DataDir("SamplesDir", "samples");
-        _pressureFile = Directory.GetFiles(dir, "*temperature_on_pressure_levels.nc").First();
+        var dir = BenchServices.SamplesDir();
+        _pressureFile = Directory.GetFiles(dir, "*-temperature_on_pressure_levels.nc").First();
         _singleFile = Directory.GetFiles(dir, "*temperature_at_screen_level.nc").First();
 
         var grid = GlobalGrid.MetOfficeGlobal10km;

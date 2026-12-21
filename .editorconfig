@@ -83,7 +83,7 @@ csharp_indent_case_contents = true
 csharp_using_directive_placement = outside_namespace:error
 dotnet_sort_system_directives_first = true
 
-# Library-style rule that does not fit an application spike: we never need a SynchronizationContext.
+# Library-style rule that does not fit a console application: we never need a SynchronizationContext.
 dotnet_diagnostic.CA2007.severity = none
 
 # Test names use underscores (Method_Condition_Result).

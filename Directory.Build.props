@@ -16,7 +16,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
 
     <!-- One user-secrets store for every project: dotnet user-secrets set ConnectionStrings:Weather "..." -->
-    <UserSecretsId>weather-ingest-spike</UserSecretsId>
+    <UserSecretsId>weather-ingest</UserSecretsId>
 
     <Deterministic>true</Deterministic>
     <IsPackable>false</IsPackable>
