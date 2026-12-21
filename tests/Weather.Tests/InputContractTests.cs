@@ -1,0 +1,104 @@
+using Weather.Core;
+using Weather.Ingest;
+
+namespace Weather.Tests;
+
+public sealed class InputContractTests
+{
+    private static readonly DateTime Start = new(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly InputScope Day = new(Day: DateOnly.FromDateTime(Start));
+    private static readonly DatasetDefinition Definition = DatasetDefinition.Current;
+    private const string Temperature = "temperature_on_pressure_levels";
+
+    [Fact]
+    public void DayRequiresExactHourlyAndThreeHourlyKeysAcrossMidnight()
+    {
+        var files = Enumerable.Range(0, 4).SelectMany(h => Definition.Expected(Start.AddHours(h * 6)));
+        var runs = InputPlanner.Plan(files.Reverse(), new(), Day);
+        Assert.Equal(4, runs.Length);
+        Assert.Equal(1220, runs.Sum(r => r.Files.Length));
+        Assert.Equal(Start.AddDays(1), runs[^1].Files.Max(f => f.ValidTime));
+        foreach (var run in runs)
+        {
+            Assert.Equal(305, run.Expected.Count);
+            Assert.Equal("height_of_orography", Assert.Single(run.Files, f => f.LeadHours == 0).ParameterCode);
+            for (var hour = 1; hour <= 6; hour++)
+            {
+                var codes = run.Files.Where(f => f.LeadHours == hour).Select(f => f.ParameterCode).ToHashSet();
+                Assert.Equal(hour % 3 == 0 ? 52 : 50, codes.Count);
+                Assert.Equal(hour % 3 == 0, codes.Contains("wind_gust_at_10m_max-PT03H"));
+                Assert.Equal(hour % 3 == 0, codes.Contains("radiation_flux_in_uv_downward_at_surface"));
+            }
+        }
+    }
+
+    [Fact]
+    public void DuplicateCannotHideMissingFieldAndUnknownCodeIsReported()
+    {
+        var missing = DatasetDefinition.FileName(Start, 6, Temperature);
+        var files = Definition.Expected(Start).Remove(missing);
+        var ex = Assert.Throws<InputException>(() => InputPlanner.Plan(
+            [.. files, "copy/" + files.First(), DatasetDefinition.FileName(Start, 1, "unknown")], new(), new()));
+        Assert.Equal(["duplicate", "missing", "unexpected"], ex.Issues.Select(i => i.Kind));
+        Assert.Equal(missing, ex.Issues[1].Detail);
+    }
+
+    [Fact]
+    public void DayIncludesMissingFirstAndLastCycles()
+    {
+        var ex = Assert.Throws<InputException>(() => InputPlanner.Plan(Definition.Expected(Start.AddHours(6)), new(), Day));
+        Assert.All(ex.Issues, i => Assert.Equal("missing-cycle", i.Kind));
+        Assert.Equal(["20261202T0000Z", "20261202T1200Z", "20261202T1800Z"], ex.Issues.Select(i => i.Detail));
+    }
+
+    [Fact]
+    public void WrongGridUnitsAndReversedPressureLevelsAreRejected()
+    {
+        var d = Definition.Parameters[Temperature];
+        var info = new FieldInfo(d.VariableName, d.StandardName, d.LongName, d.Units, d.CellMethods,
+            LevelType.Pressure, [.. d.Levels], 1920, 2560);
+        NetCdfContract.ValidateField(info, d);
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Nx = 2559 }, d));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Units = "C" }, d));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Levels = [.. d.Levels.Reverse()] }, d));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateAxis([1f, 0f], 2, i => i, "latitude"));
+    }
+
+    [Fact]
+    public void TruncationIsCaughtBeforeReadingChunks()
+    {
+        byte[] header = [0x89, 72, 68, 70, 13, 10, 26, 10, 2, 8, 8, .. new byte[17], 100, .. new byte[7]];
+        using var stream = new MemoryStream(header);
+        var key = MetOfficeFileName.TryParse(DatasetDefinition.FileName(Start, 1, Temperature))!;
+        var ex = Assert.Throws<InvalidDataException>(() => NetCdfContract.Validate(stream, key, Definition.Parameters[Temperature]));
+        Assert.Contains("truncated", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ChangedOrUnknownDigestRequiresExplicitCorrection()
+    {
+        var revision = new SourceRevision(default, "current");
+        Assert.False(revision.ShouldWrite("current", false, "a.nc"));
+        Assert.False(revision.ShouldWrite("current", true, "a.nc"));
+        Assert.Throws<InputException>(() => revision.ShouldWrite("previous", false, "a.nc"));
+        Assert.Throws<InputException>(() => revision.ShouldWrite(null, false, "a.nc"));
+        Assert.True(revision.ShouldWrite("previous", true, "a.nc"));
+    }
+
+    [Fact]
+    public void ArrivingFileIsDistinctFromUnreadableContent()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var stamp = FileStamp.Read(path);
+            File.WriteAllText(path, "more");
+            var ex = Assert.Throws<InputException>(() => stamp.Check(path));
+            Assert.Equal("arriving", Assert.Single(ex.Issues).Kind);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+}

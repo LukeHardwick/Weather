@@ -100,7 +100,7 @@ public static class NetCdfFieldReader
         // The main variable is the one that carries a grid_mapping attribute.
         var dataset = file.Children()
             .OfType<IH5Dataset>()
-            .FirstOrDefault(d => !CoordinateNames.Contains(d.Name) && d.AttributeExists("grid_mapping"))
+            .SingleOrDefault(d => !CoordinateNames.Contains(d.Name) && d.AttributeExists("grid_mapping"))
             ?? throw new InvalidDataException("No gridded data variable found.");
 
         var dims = dataset.Space.Dimensions;
@@ -179,7 +179,7 @@ public static class NetCdfFieldReader
         try
         {
             // A 4 MB chunk cache holds ~64 128x128 float chunks (~3x one global row band); using a fresh cache
-            // per level drops each level's chunks immediately instead of promoting them into Gen2 (review item P10).
+            // per level drops each level's chunks immediately instead of promoting them into Gen2.
             const int PerLevelCacheSlots = 251;
             const ulong PerLevelCacheBytes = 4 * 1024 * 1024;
 
