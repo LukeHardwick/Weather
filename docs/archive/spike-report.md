@@ -4,7 +4,7 @@
 **Area:** NATO MissionLand (17–43°N, 64–32°W) · **Stack:** .NET 10, PostgreSQL 17, PureHDF 2.2, Npgsql 10, EF Core 10 ·
 **Machine:** a 10-core Apple Silicon laptop with PostgreSQL running locally.
 
-**Update, 3 December 2026:** tiles now store the **float32 values exactly**, in a `bytea` column, instead of 16-bit codes. A full day takes **1,008 MB** (was 676 MB) and loads in about the same time (13.7–16.3 s). `verify` now requires every value to be identical, and SQL functions `tile_value` and `tile_values` read values in SQL. Where this report quotes 16-bit results, they are marked. Details: [tile-storage-explained.md](tile-storage-explained.md). Where the work stands: [handoff.md](handoff.md).
+**Update, 3 December 2026:** tiles now store the **float32 values exactly**, in a `bytea` column, instead of 16-bit codes. A full day takes **1,008 MB** (was 676 MB) and loads in about the same time (13.7–16.3 s). `verify` now requires every value to be identical, and SQL functions `tile_value` and `tile_values` read values in SQL. Where this report quotes 16-bit results, they are marked. Details: [tile-storage-explained.md](../tile-storage-explained.md). Where the work stands: [handoff.md](../handoff.md).
 
 **Update, 3 December 2026 (P15):** `wal_compression` makes no difference to the load. It matters only when every page is rewritten after a checkpoint, such as a freeze: there zstd writes 25% less WAL than off, lz4 8% less. Freezing straight after the load, before a checkpoint, writes 97–98% less WAL than any setting. See [WAL compression](#wal-compression-p15).
 
@@ -46,7 +46,7 @@ Each tile holds the float32 values exactly as read, 4 bytes each, little-endian,
 * A byte-planar 16-bit layout compressed 2% worse.
 * One row per value would take about 42–46 GB.
 
-Full numbers: [tile-storage-explained.md](tile-storage-explained.md).
+Full numbers: [tile-storage-explained.md](../tile-storage-explained.md).
 
 PostgreSQL 17 can only compress stored values with pglz or lz4 (zstd exists only for WAL; see [WAL compression](#wal-compression-p15)). Getting more compression (zstd, delta coding) means compressing in C# before COPY, and then values can no longer be decoded in SQL.
 
@@ -104,7 +104,7 @@ Reported for the original: about 30 GB with EF Core and about 5 GB with binary i
   * every row built in memory before COPY
   * memory counted for the whole machine, PostgreSQL included
 * **Their key holds the latitude and longitude values as `real`, not ids.** This costs a few bytes per row, but matching by float equality is fragile: `real` 43.1 is not equal to a C# `double` 43.1 parameter.
-* Full consolidated findings (including analysis of [`JuniorSchema.sql`](../JuniorSchema.sql)): [junior-import-findings.md](junior-import-findings.md). The replica and point-layout benchmark code was removed on 4 December once the conclusions were documented.
+* Full consolidated findings (including analysis of `JuniorSchema.sql`): [junior-import-findings.md](junior-import-findings.md). The replica and point-layout benchmark code was removed on 4 December once the conclusions were documented.
 
 ### Reading and encoding
 

@@ -1,0 +1,54 @@
+parameter,units,cells,nan_count,negative_zero_count,min_finite,max_finite,distinct_finite,min_positive_gap,half_changed,rounded_2dp_changed,trial_step,finite_span_bits
+CAPE_mixed_layer_lowest_500m,J kg-1,491520,0,0,0.0,2856.0,348,8.0,0,0,8.0,9
+CAPE_most_unstable_below_500hPa,J kg-1,491520,0,0,0.0,3696.0,460,8.0,0,0,8.0,9
+CAPE_surface,J kg-1,491520,0,0,0.0,3696.0,460,8.0,0,0,8.0,9
+CIN_mixed_layer_lowest_500m,J kg-1,491520,0,39059,-1000.0,0.0,499,1.0,0,0,1.0,10
+CIN_most_unstable_below_500hPa,J kg-1,491520,0,9634,-1000.0,0.0,465,1.0,0,0,1.0,10
+CIN_surface,J kg-1,491520,0,10688,-1000.0,0.0,466,1.0,0,0,1.0,10
+cloud_amount_below_1000ft_ASL,1,491520,96,0,0.0,0.421875,23,0.015625,0,12080,0.015625,5
+cloud_amount_of_high_cloud,1,491520,0,0,0.0,1.0,65,0.015625,0,126657,0.015625,7
+cloud_amount_of_low_cloud,1,491520,0,0,0.0,1.0,65,0.015625,0,390017,0.015625,7
+cloud_amount_of_medium_cloud,1,491520,0,0,0.0,1.0,65,0.015625,0,99748,0.015625,7
+cloud_amount_of_total_cloud,1,491520,0,0,0.0,1.0,65,0.015625,0,289234,0.015625,7
+cloud_amount_of_total_convective_cloud,1,491520,0,0,0.0,0.5,17,0.03125,0,281194,0.03125,5
+cloud_amount_on_height_levels,1,16220160,0,0,0.0,1.0,129,0.0078125,0,2466228,0.0078125,8
+fog_fraction_at_screen_level,1,491520,0,0,0.0,0.375,4,0.125,0,96,0.125,2
+geopotential_height_on_pressure_levels,m,18186240,0,132,-21.0,54725.0,22826,1.0,12506013,0,1.0,16
+height_of_orography,m,81920,0,0,0.0,634.0,174,1.0,0,0,1.0,10
+latent_heat_flux_at_surface_mean-PT01H,W m-2,491520,0,0,-112.0,822.0,846,1.0,0,0,1.0,10
+precipitation_accumulation-PT01H,m,491520,0,0,0.0,0.024414062,1376,7.6293945e-06,18,266516,7.62939453125e-06,12
+precipitation_rate,m s-1,491520,0,0,0.0,1.04298815e-05,993,3.7252903e-09,186565,186778,9.313225746154785e-10,14
+pressure_at_mean_sea_level,Pa,491520,0,0,99751.0,102331.0,2512,1.0,491520,0,1.0,12
+pressure_at_tropopause,Pa,491520,0,0,6856.0,29592.0,2631,8.0,55836,0,8.0,12
+radiation_flux_in_longwave_downward_at_surface,W m-2,491520,0,0,201.625,449.8125,3848,0.0625,336383,337640,0.0625,12
+radiation_flux_in_shortwave_direct_downward_at_surface,W m-2,491520,0,0,0.0,0.0,1,0,0,0,1,0
+radiation_flux_in_shortwave_total_downward_at_surface,W m-2,491520,0,0,0.0,0.0,1,0,0,0,1,0
+radiation_flux_in_uv_downward_at_surface,W m-2,163840,0,0,0.0,0.0,1,0,0,0,1,0
+rainfall_accumulation-PT01H,m,491520,0,0,0.0,0.018325806,1084,7.6293945e-06,4,53556,7.62939453125e-06,12
+rainfall_rate,m s-1,491520,0,0,0.0,7.7215955e-06,802,3.7252903e-09,29025,29132,9.313225746154785e-10,14
+rainfall_rate_from_convection,m s-1,491520,0,0,0.0,2.731569e-06,447,3.7252903e-09,180768,180831,9.313225746154785e-10,12
+rainfall_rate_from_convection_max-PT01H,m s-1,491520,0,0,0.0,2.7539209e-06,557,3.7252903e-09,255667,255844,9.313225746154785e-10,12
+relative_humidity_at_screen_level,1,491520,0,0,0.4580078,0.9873047,517,0.0009765625,0,489313,0.0009765625,10
+relative_humidity_on_pressure_levels,1,16220160,0,0,0.0,1.0068359,1032,0.0009765625,0,15842683,0.0009765625,11
+snow_depth_water_equivalent,m,491520,0,0,0.0,0.0,1,0,0,0,1,0
+snowfall_rate,m s-1,491520,0,0,0.0,0.0,1,0,0,0,1,0
+snowfall_rate_from_convection,m s-1,491520,0,0,0.0,0.0,1,0,0,0,1,0
+snowfall_rate_from_convection_max-PT01H,m s-1,491520,0,0,0.0,3.7252903e-09,2,3.7252903e-09,1,1,3.725290298461914e-09,1
+snowfall_rate_from_convection_mean-PT01H,m s-1,491520,0,0,0.0,0.0,1,0,0,0,1,0
+temperature_at_screen_level,K,491520,0,0,269.60938,302.28125,2061,0.015625,460569,460569,0.015625,12
+temperature_at_screen_level_max-PT01H,K,491520,0,0,269.76562,302.4375,2052,0.015625,460603,460603,0.015625,12
+temperature_at_screen_level_min-PT01H,K,491520,0,0,269.60938,302.26562,2062,0.015625,460645,460645,0.015625,12
+temperature_at_surface,K,491520,0,0,269.875,303.0,259,0.125,245221,245221,0.125,9
+temperature_at_tropopause,K,491520,0,0,187.25,228.875,334,0.125,0,245485,0.125,9
+temperature_of_dew_point_at_screen_level,K,491520,0,0,261.96875,298.4375,2293,0.015625,460430,460430,0.015625,12
+temperature_on_pressure_levels,K,18186240,0,0,192.0625,300.875,1742,0.0625,10932287,13618253,0.0625,11
+visibility_at_screen_level,m,491520,0,0,1336.0,28504.0,3374,8.0,194709,0,8.0,12
+wet_bulb_potential_temperature_on_pressure_levels,K,13271040,0,0,267.375,307.25,319,0.125,6637074,6637074,0.125,9
+wind_direction_at_10m,degrees,491520,0,0,0.0,359.0,360,1.0,0,0,1.0,9
+wind_direction_on_pressure_levels,degrees,18186240,0,0,0.0,360.0,361,1.0,0,0,1.0,9
+wind_gust_at_10m,m s-1,491520,0,0,0.5,28.0,221,0.125,0,245417,0.125,8
+wind_gust_at_10m_max-PT01H,m s-1,491520,0,0,0.625,28.375,223,0.125,0,245686,0.125,8
+wind_gust_at_10m_max-PT03H,m s-1,163840,0,0,1.0,28.375,220,0.125,0,82078,0.125,8
+wind_speed_at_10m,m s-1,491520,0,0,0.0,20.6875,331,0.0625,0,368603,0.0625,9
+wind_speed_on_pressure_levels,m s-1,18186240,0,0,0.0,139.875,2239,0.0625,27136,13635127,0.0625,12
+wind_vertical_velocity_on_pressure_levels,m s-1,16220160,0,1314297,-1.078125,2.21875,315,0.0078125,0,13577204,0.0078125,9

@@ -1,8 +1,8 @@
 # First Import (Junior Schema & Pipeline): Summary of Findings
 
-**Date:** 4 December 2026 · **Schema reference:** [`JuniorSchema.sql`](../JuniorSchema.sql)
+**Date:** 4 December 2026 · **Schema reference:** `JuniorSchema.sql`
 
-This document consolidates every finding from benchmarking the row-per-point layout, replaying the first import pipeline, and analysing [`JuniorSchema.sql`](../JuniorSchema.sql). The experimental replica and point-layout benchmark code (`JuniorReplica`, `PointLayoutBenchmarks`, `bench_latitude`, `bench_longitude`, `bench_point`) have been removed from the codebase now that the architectural conclusions are settled; [`JuniorSchema.sql`](../JuniorSchema.sql) is kept as the reference record.
+This document consolidates every finding from benchmarking the row-per-point layout, replaying the first import pipeline, and analysing `JuniorSchema.sql`. The experimental replica and point-layout benchmark code (`JuniorReplica`, `PointLayoutBenchmarks`, `bench_latitude`, `bench_longitude`, `bench_point`) have been removed from the codebase now that the architectural conclusions are settled; `JuniorSchema.sql` is kept as the reference record.
 
 ---
 
@@ -10,7 +10,7 @@ This document consolidates every finding from benchmarking the row-per-point lay
 
 1. **The bottleneck was the row-per-point schema, not EF Core alone.** Even with Npgsql binary `COPY`, a row-per-point layout with composite primary keys and foreign keys is **3.4× slower** than a plain table and **144× slower / 25× larger** than tiled storage for the whole-world 10 m wind workload.
 2. **EF Core is genuinely unsuitable for millions of individual grid rows** (~15–17× slower than binary `COPY` and ~10 KB allocated per tracked row), which matches the team's experience — though EF Core works well for the small metadata/lookup tables alongside `COPY` for tiled weather values.
-3. **[`JuniorSchema.sql`](../JuniorSchema.sql) amplifies the cost further through wide-table staging upserts and `real` primary/foreign keys.** Six separate pressure-level parameters are staged into per-parameter tables and merged into a wide `staging_atmospheric_profiles` table with a 4-column `UNIQUE` constraint (`"time", latitude, longitude, pressure_level`), forcing repeated `ON CONFLICT DO UPDATE` rewrites, dead-tuple bloat, and B-tree index maintenance before a final `INSERT … SELECT` into `atmospheric_profiles` with a 4-column PK and 4 foreign keys.
+3. **`JuniorSchema.sql` amplifies the cost further through wide-table staging upserts and `real` primary/foreign keys.** Six separate pressure-level parameters are staged into per-parameter tables and merged into a wide `staging_atmospheric_profiles` table with a 4-column `UNIQUE` constraint (`"time", latitude, longitude, pressure_level`), forcing repeated `ON CONFLICT DO UPDATE` rewrites, dead-tuple bloat, and B-tree index maintenance before a final `INSERT … SELECT` into `atmospheric_profiles` with a 4-column PK and 4 foreign keys.
 4. **The reported 30 GB (EF Core) / 5 GB (binary) memory spikes cannot be explained by EF Core or `COPY` alone** and point to reading whole-world 3D NetCDF variables (`nc_get_var_*` instead of hyperslab `nc_get_vara_*`), holding full row collections in memory, per-row lookups/navigation tracking, or counting PostgreSQL server memory alongside the .NET process.
 
 ---
@@ -53,7 +53,7 @@ Scaling linearly from 152 MB to 330 MB (~2.2× row volume) predicts **~6–7 GB 
 
 ---
 
-## 2. Analysis of [`JuniorSchema.sql`](../JuniorSchema.sql)
+## 2. Analysis of `JuniorSchema.sql`
 
 Inspecting the actual schema explains major architectural and performance characteristics that went beyond the simplified 10 m wind point layout:
 
@@ -89,9 +89,9 @@ Inspecting the actual schema explains major architectural and performance charac
 6. **Whole-variable NetCDF reads (37 levels):**
    * A single global 37-level Met Office file (`37 × 1920 × 2560`) is **727 MB as `float32`** (or **1.45 GB as `double`**). Reading whole variables (`nc_get_var_*`) instead of hyperslab subsets (`nc_get_vara_*`) — especially if multiple files or intermediate lists are held simultaneously — readily explains gigabytes of RAM pressure.
 
-### DDL Typos / Bugs Observed in [`JuniorSchema.sql`](../JuniorSchema.sql)
+### DDL Typos / Bugs Observed in `JuniorSchema.sql`
 
-For completeness (note: [`JuniorSchema.sql`](../JuniorSchema.sql) is a manually transcribed/captured schema file):
+For completeness (note: `JuniorSchema.sql` is a manually transcribed/captured schema file):
 
 * **Column mismatch:** `staging_air_temperatures` defines `relative_humidity real` instead of `air_temperature real` (line 182).
 * **Duplicate constraint names:** `latitudes` and `longitudes` both declare `*_upper_boundary_check` twice (lines 32–33 and 47–48) instead of `*_lower_boundary_check` and `*_upper_boundary_check`.
@@ -102,7 +102,7 @@ For completeness (note: [`JuniorSchema.sql`](../JuniorSchema.sql) is a manually 
 
 ## 3. Remaining Open Questions (for Consumer & Migration Alignment)
 
-While [`JuniorSchema.sql`](../JuniorSchema.sql) answered the schema-structure questions from [junior-code-questions.md](junior-code-questions.md) (Q6, Q8, Q9, Q11–Q13), a few product/consumer questions remain worth confirming before building a reader API:
+While `JuniorSchema.sql` answered the schema-structure questions from [junior-code-questions.md](junior-code-questions.md) (Q6, Q8, Q9, Q11–Q13), a few product/consumer questions remain worth confirming before building a reader API:
 
 1. **Consumer query patterns:** Do downstream consumers query a single point, a vertical profile at a point, a time series, or a 2D area? *(Sets priority for reader SQL helpers and `block = ANY` optimisations — review item D4.)*
 2. **Cell boundaries (`latitudes` / `longitudes` tables):** Does any consumer depend on querying cell `lower_boundary` / `upper_boundary` tables, or can grid coordinates be derived directly from our `grid` metadata (`Lat0 + i * DLat`, `Lon0 + j * DLon`)?

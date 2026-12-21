@@ -1,32 +1,36 @@
 # Weather ingest
 
+This guide covers the Phase 4.5 implementation. The commands require the `Weather.slnx` solution and the `InitialProduction` migration. Check your checkout for both before following the setup steps.
+
 Loads Met Office **Global Deterministic 10km** NetCDF files (downloaded by hand) into PostgreSQL 17,
 cropped to a coverage area (default: NATO MissionLand, 17–43°N, 64–32°W; also supports `World`), and
-verifies stored tiles bit-for-bit against the source files. The core product is the ingestion pipeline;
-`tools/` holds a minimal read harness used only for storage verification and benchmarking.
+verifies stored tiles bit-for-bit after signed-zero normalisation against the source files. The core product is the ingestion pipeline.
 
 * Time model & why ingest starts at `T+1` (`T+1..T+6` + `height_of_orography` carveout): [docs/time-and-lead-window.md](docs/time-and-lead-window.md).
-* Storage layout & benchmarks: [docs/tile-storage-explained.md](docs/tile-storage-explained.md) and [docs/spike-report.md](docs/spike-report.md).
+* [Current four-run benchmark](docs/operational-day/README.md) and [per-day measurements](docs/operational-day/phase4.5-days.csv).
+* [Productionisation plan](docs/ingest-productisation.md), [handoff](docs/handoff.md) and [source-size comparison](docs/source-size.md).
+* Storage layout & benchmarks: [docs/tile-storage-explained.md](docs/tile-storage-explained.md).
+
+New contributors can [follow one forecast through the codebase](docs/architecture.md) and find the files and tests for common changes.
 
 ## Layout
 
 | Path | What |
 |---|---|
+| `benchmarks/Weather.ReadBenchmarks` | Four-run fixture and source-checked reads. |
 | `src/Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder. No database code. |
 | `src/Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, `CoverageLayout`, migrations, `TileStore`, binary COPY writer. |
 | `src/Weather.Ingest` | Command-line ingester and band-streaming verifier. |
-| `benchmarks/Weather.Benchmarks` | BenchmarkDotNet: EF Core vs COPY, decode/encode costs, `bytea` vs `real[]` tiles, WAL compression, block memory profiling. |
-| `tools/Weather.ReadHarness` | Measuring/verification tool, not the product API: ASP.NET Core minimal API serving `position`/`profile`/`area` reads by `validTime` (`tiles` and `HybridCache`-backed `tiles-cached`). |
-| `tools/Weather.ReadHarness.Load` | Closed-loop HTTP load generator for the harness. |
+| `benchmarks/Weather.Benchmarks` | NetCDF, tile encoding and allocation measurements. |
 | `tests/Weather.Tests` | Unit tests, plus PostgreSQL `PartitionTests` (skipped without a connection string). |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
-| `scripts/timed-ingest.sh` | Times ingests from empty tables, with `CHECKPOINT` before each run. **Deletes all loaded runs.** |
+| `scripts/timed-ingest.sh` | Measures four starts in a new disposable schema. |
 | `docker-compose.yml` | Optional: a local PostgreSQL 17 for development. Any PostgreSQL 17 server works. |
 
 ## Configuration
 
 Settings come from `src/Weather.Ingest/appsettings.json`, then user secrets (Development only), then environment
-variables (`Ingest__*`, `ConnectionStrings__Weather`). The only required setting is `ConnectionStrings:Weather`:
+variables (`Ingest__*`, `ConnectionStrings__Weather`). The database commands require `ConnectionStrings:Weather`:
 
 ```bash
 dotnet user-secrets set ConnectionStrings:Weather "Host=...;Database=weather;Username=...;Password=..." --project src/Weather.Data
@@ -34,7 +38,7 @@ dotnet user-secrets set ConnectionStrings:Weather "Host=...;Database=weather;Use
 export ConnectionStrings__Weather="Host=...;Database=weather;Username=...;Password=..."
 ```
 
-The ingester, EF Core tools, benchmarks, and read harness all share the same setting (`UserSecretsId` in
+The ingester and EF Core tools share the same setting (`UserSecretsId` in
 `Directory.Build.props`). `Ingest` settings in `appsettings.json` (overridable via `Ingest__*` env vars):
 
 * `Ingest:Coverage` — coverage name (`MissionLand` or `World`, default `MissionLand`)
@@ -43,33 +47,95 @@ The ingester, EF Core tools, benchmarks, and read harness all share the same set
 * `Ingest:Parameters` — optional list of parameter codes (empty = all)
 * `Ingest:FreezeAfterLoad` — run `VACUUM (FREEZE, ANALYZE)` once per touched `valid_time` partition at the end of a batch (default `true`)
 
-## Run it
+## Build and run
 
-```bash
+Use the .NET 10 SDK and an empty PostgreSQL 17 database. Run from the repository root. Set the connection above for each database command. The example assumes a complete 00Z delivery under `data/raw/20261202T0000Z`. Raw NetCDF data is excluded from Git. The user-secrets ID is now `weather-ingest`. Existing secrets in the former store stay untouched.
+
+```sh
 dotnet tool restore
-dotnet tool run dotnet-ef database update --project src/Weather.Data
-
-# Put the .nc files in a folder (any structure). File names must be the Met Office originals,
-# e.g. 20261202T0600Z-PT0006H00M-temperature_on_pressure_levels.nc
-# Default appsettings.json ingests T+1..T+6 (+ T+0 height_of_orography):
-dotnet run -c Release --project src/Weather.Ingest -- ingest data/raw/20261202T0000Z
-dotnet run -c Release --project src/Weather.Ingest -- verify data/raw/20261202T0000Z --files 40
-
-# Override lead window or coverage via environment variables (e.g. full T+0..T+24 day):
-Ingest__MinLeadHours=0 Ingest__MaxLeadHours=24 dotnet run -c Release --project src/Weather.Ingest -- ingest data/raw/20261202T0000Z
-
-dotnet test   # PartitionTests needs ConnectionStrings:Weather (a migrated database); skipped without it
-dotnet run -c Release --project benchmarks/Weather.Benchmarks -- --filter '*'
-dotnet run -c Release --project benchmarks/Weather.Benchmarks -- memory-profile current
-scripts/timed-ingest.sh <label> <runs>   # empties tile/static_tile/run tables, CHECKPOINT, times ingests
+dotnet build Weather.slnx -c Release
+dotnet tool run dotnet-ef database update --project src/Weather.Data --configuration Release --no-build
+dotnet run --no-build -c Release --project src/Weather.Ingest -- ingest data/raw/20261202T0000Z
+dotnet run --no-build -c Release --project src/Weather.Ingest -- verify data/raw/20261202T0000Z --files 40
 ```
 
-Each `ingest` run writes `ingest-summary-<time>.json` into the input folder.
-Re-running is safe: files already loaded or superseded for a run are skipped, and each file's tiles are replaced
-atomically. Duplicate files for the same run, parameter and lead time are refused before changing anything.
-`verify` (`--files N`, default 40) streams bands from PostgreSQL (`tile` and `static_tile`) and compares every value
-bit-for-bit against the original NetCDF file (NaN stays NaN), applying the same `Ingest:*` filters as `ingest`.
-Exit code 3 if any value differs, tiles are missing, or a file's run is not complete.
+### Schema and publication
+
+Deploy `InitialProduction` to a fresh database. The six pre-release migrations have been retired. There is no in-place upgrade. Keep prior databases separate. Both `ingest` and `verify` check the deployed migration history and required relations before input inspection. An incompatible or pending schema returns exit code 4. Neither command applies migrations. `audit-input` remains offline.
+
+Publication is atomic per field. Read `field_availability` by coverage, parameter and valid time for the current reference time, SHA-256, optional interval bounds and tile and level counts. Read `static_availability` by coverage and parameter for terrain. The first terrain run retains ownership. An explicit correction can replace that owner's revision. Newer reference times win forecast overlaps. A query can see fields from different cycles. Join availability to tiles in one statement or use a repeatable-read transaction across multiple statements.
+
+Each run records its full operational manifest in `expected_file`, including when started with a subset. The canonical filename identifies the parameter and lead within that run. `ingested_file` records processing outcomes, including backfills. Run completion does not imply that the run still owns every field.
+
+### Input contract
+
+The CLI searches recursively for canonical Met Office filenames. Operational mode checks each discovered reference cycle against the embedded [v1 manifest](docs/global-deterministic-10km.v1.json). A complete drop has 305 exact keys. The raw directory can also hold dynamic analyses and longer forecasts outside leads 1–6. Without a requested day the CLI makes no claim about cycles absent from the directory.
+
+```sh
+cli=src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll
+# Check the 00Z, 06Z, 12Z and 18Z reference cycles without a database
+dotnet "$cli" audit-input data/raw --day 20261202
+# Ingest all four, optionally saving a new report outside the input directory
+dotnet "$cli" ingest data/raw --day 20261202 --report data/day-20261202.json
+dotnet "$cli" verify data/raw --day 20261202 --files 1220
+# Load only a selected parameter from the 00Z run
+Ingest__Parameters__0=temperature_at_screen_level dotnet "$cli" ingest data/raw/20261202T0000Z --subset
+# Backfill longer leads from the 00Z run
+Ingest__MinLeadHours=7 Ingest__MaxLeadHours=12 dotnet "$cli" ingest data/raw/20261202T0000Z --subset
+```
+
+Use `--day yyyyMMdd` for an entire UTC reference day. The 24 valid hours end at the following midnight. The audit checks inputs only. Operational mode refuses missing, duplicate or unexpected keys before publication. Use `--subset` on ingest or verify for a partial directory or custom filters. A successful subset can leave the run `partial`. Only committed successful or superseded revisions covering all 305 expected keys can complete it. A changed file at the same key requires explicit `--correct` on ingest. This applies to all changed inputs in scope, so isolate reviewed corrections with `--subset`. A correction still respects newer forecasts and terrain ownership.
+
+Finish deliveries under a temporary extension and rename them atomically to `.nc`. Keep published files immutable while commands run. Hidden filenames and temporary suffixes such as `.nc.part` are ignored. The reader checks file size and timestamps around validation, hashing and encoding. These checks cannot prevent a producer changing bytes in place while restoring timestamps. Symbolic link inputs are unsupported. Input issues are categorised on stderr. See the exit codes below.
+
+Each command checks NetCDF headers, time bounds, coordinates, levels and missing values and computes SHA-256 over each selected source file. The digest is committed with its field outcome. Identical successful or superseded revisions skip decoding and writes. Verification checks stored values in the sampled files against NetCDF with source zeros normalised to +0. Ingest prints a JSON array of started runs. Use `--report` to also write it to a new file outside the input tree.
+
+### Recovery and exit codes
+
+Run the same selection again after an interruption, using a new report path. Provide the original immutable files. Only use `--correct` for reviewed revisions. The next writer for the coverage reconciles interrupted runs with their stored manifests before beginning work. Transactions cover one entire field, including all World bands. Successful acknowledgements request PostgreSQL `synchronous_commit=on`. Use a server with fsync enabled and reliable durable storage. A lost acknowledgement leaves the result uncertain until checked. Transient Npgsql failures permit two retries of the field transaction with 100 and 200 ms delays. A transaction lock serialises checks against any finishing attempt. A final uncertain commit gets a readback before giving up. Remaining errors require operator review and replay.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Successful operation, including a valid partial subset |
+| 2 | Invalid input, filter or unapproved correction |
+| 3 | Verification mismatch |
+| 4 | Missing or incompatible schema |
+| 5 | Database failure. Check connectivity and replay |
+| 6 | Incomplete required input. Deliver the missing files |
+| 7 | Processing, configuration or report failure |
+| 8 | Committed data retained. Check and rerun maintenance on the listed partitions |
+| 130 | Cancelled. Replay to reconcile progress |
+
+`DiscoveredFiles` includes recognised files outside the selection. `Files` counts selected files. Skipped, written, superseded, failed and unfinished counts describe this invocation. `Status` describes the persisted manifest, so a failed correction may leave a previously complete run intact. Check the exit code and `Error` as well. Latest valid and reference times are coverage-wide dynamic maxima at run finalisation. Preflight times print separately. `WallSeconds` covers run processing, with shared partition maintenance charged once to the last run touching each partition in `FreezeMs`. An abrupt kill may produce no report.
+
+The decoder limit uses a 512 MiB budget for live pixel buffers based on the largest selected level count and band, including pooled slab and packed buffer rounding plus all-raw exceptions. Libraries, pool retention and runtime overhead add to RSS. Writers are capped at four and leave one connection for the coverage lock. Configure at least two pool connections. World uses aligned bands and can run fewer workers.
+
+Run `ConnectionStrings__Weather='' dotnet test -c Release` for unit tests. Use `dotnet test -c Release` with a migrated **disposable** database for the integration suite. Those tests create and remove test rows and partitions.
+
+With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
+
+The Release test runner can also be invoked directly with `dotnet tests/Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
+
+## Benchmarks
+
+[Phase 4.5 trials](docs/operational-day/phase4.5.csv) compare three four-start days per build on the same disposable cluster. Use `before` for Phase 4 and `final` for Phase 4.5. The intermediate `after` build exposed a [World buffer lifetime issue](docs/handoff.md#world-buffer-lifetime). See the [handoff](docs/handoff.md#phase-45-implementation) for results.
+
+[Phase 4 trials](docs/operational-day/phase4.csv) compare the Phase 3 writer, the same writer with synchronous commits enabled and the final Phase 4 build. See the [handoff](docs/handoff.md) for methodology and results.
+
+Build Release first. The CPU and allocation benchmarks use `data/samples` or an absolute `Benchmarks__SamplesDir` containing pressure temperature, pressure wind direction and screen temperature files.
+
+```sh
+dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- --filter '*'
+dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- memory-profile
+```
+
+For the full MissionLand fixture use macOS and a **disposable PG17 database** with schema creation privileges. Export `ConnectionStrings__Weather` explicitly. Place the four 2 December 2026 drops in `data/raw/20261202T{00,06,12,18}00Z`. Run `scripts/timed-ingest.sh` from the checkout. It creates a unique schema, applies the application migrations, starts four separate CLI processes and checks two 24-hour series against NetCDF. It drops only its generated schema on normal exit or handled failure. A hard kill can leave that schema behind.
+
+The runner reads the four original directories in place and cross-checks the selected byte totals against the manifest. Logs, summaries and per-start metrics go under `data/bench-artifacts/weather_bench_*/`. Elapsed time includes CLI startup, metadata validation, SHA-256 and freeze. Peak RSS comes from macOS time. Disk bytes include indexes and TOAST for dynamic leaves and static terrain. Payload bytes and fallback counts are cumulative. The runner issues no server-wide checkpoint.
+
+The [Phase 2 measurements](docs/operational-day/phase2.csv) include separate metadata and digest timings. The [Phase 1 smoke trial](docs/operational-day/phase1.csv) took 10.10 s across four starts and used 433.04 MiB on PG17.12. This single trial has different preparation and instrumentation from the [historical medians](docs/operational-day/README.md).
+
+For reads alone, point the environment variable at a populated schema for the same day and run `dotnet run --no-build -c Release --project benchmarks/Weather.ReadBenchmarks`. It resolves MissionLand and parameter IDs from the database and checks temperature at 850 hPa and cloud amount below 1,000 ft at the crop centre. Each measurement uses one warmup and 100 serial queries, with source reads outside the timer.
 
 ## Code rules
 
@@ -80,23 +146,25 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 ## How data is stored
 
 * **Lookup & bookkeeping tables (EF Core):** `dataset`, `grid`, `tile_scheme`, `coverage`, `parameter`, `model_run`,
-  `ingested_file`. Parameters register themselves from file metadata the first time they are seen (batched with
+  `expected_file`, `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated manifest (batched with
   `ON CONFLICT DO NOTHING`).
 * **Dynamic values (`tile`, binary COPY, partitioned by `valid_time`):** one row per `(coverage_id, parameter_id, valid_time, tile_y, tile_x)`,
   holding every level of a 32×32-cell tile, with `reference_time` stored as provenance. On overlap, **newer `reference_time` wins**
-  (older runs record `superseded` in `ingested_file` and never clobber fresher forecasts). `data` holds exact little-endian float32
-  values in `bytea` with LZ4 TOAST compression, in `[level][y][x]` order (`TileScheme.ValueIndex`, `TileData.Values`, and SQL
-  `tile_value`/`tile_values`). One partition per UTC day of `valid_time` (`tile_YYYYMMDD`), created on first use under a namespaced
-  advisory lock. Drop a partition to delete an exact calendar day.
+  (older runs record `superseded` in `ingested_file` and never clobber fresher forecasts). `data` stores 32×32 levels as UInt16 offsets with a float32 minimum and step.
+  If any level cannot round-trip exactly after signed-zero normalisation, the entire tile stays float32.
+  Both layouts use little-endian `bytea` with LZ4 TOAST compression. One partition per UTC day of `valid_time` (`tile_YYYYMMDD`), created on first use under a namespaced
+  advisory lock. Dropping a partition alone leaves stale availability and file outcomes. Coordinated retention is planned for Phase 5.
 * **Static terrain (`static_tile`, EF Core table + binary COPY):** `height_of_orography` (emitted only at `T+0`) is carved out from
   `MinLeadHours` and stored once per `(coverage_id, parameter_id, tile_y, tile_x)` with LZ4 compression so it never expires when daily
   partitions drop and is never duplicated across 6-hourly runs.
 * **Operational lead window (`T+1..T+6`):** avoids the 6-hourly gap on the 10 Met Office interval/accumulated parameters (`-PT01H`/`-PT03H`,
   which do not exist at `T+0`) and avoids `T+0` model spin-up. See [docs/time-and-lead-window.md](docs/time-and-lead-window.md).
 * **Wind** is stored directly as the source `wind_speed_*` and `wind_direction_*` fields (exact float32; u/v conversion is a read-time concern).
-* Concurrent ingests for the same `(dataset, coverage)` are serialised via a namespaced PostgreSQL session advisory lock.
-* Large multi-level fields (e.g. `World`, > 64 MiB raw) automatically stream in 128-row horizontal bands (matching Met Office 128×128 NetCDF chunks) in both `Ingester` and `Verifier` so client peak RSS stays bounded regardless of core count.
+* Concurrent ingests for the same `(dataset, coverage)` are serialised via a transaction-scoped PostgreSQL advisory lock on a dedicated connection.
+* Large multi-level fields (e.g. `World`, > 64 MiB raw) automatically stream in horizontal bands aligned where possible to 128-row NetCDF chunks in both `FileProcessor` and `Verifier` so client peak RSS stays bounded regardless of core count.
 
 ## Known limitations
+
+* Verification samples files in random order. For superseded forecasts it checks the winning field’s expected bands, ownership and shape. Verify the winner’s source to compare the actual values. Detecting extra coordinates outside the coverage belongs to the planned Phase 5 audit.
 
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.

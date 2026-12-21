@@ -46,7 +46,7 @@ Earlier documents don't contain these. They change how every idea below should b
 
 Level counts differ between parameters. Temperature, geopotential height and the u/v winds have 37 pressure levels (1000–0.4 hPa). Relative humidity and vertical velocity have **33**, and wet-bulb potential temperature has 27.
 
-**The handoff is out of date on one point.** [handoff.md](handoff.md) says the local database must be recreated after the S11 migration squash. That has already been done: the only applied migration is `20261204123955_Initial`, and the day was reloaded on 4 December.
+**The handoff is out of date on one point.** [handoff.md](../handoff.md) says the local database must be recreated after the S11 migration squash. That has already been done: the only applied migration is `20261204123955_Initial`, and the day was reloaded on 4 December.
 
 ### 2.2 Junior schema columns, and where they are in ours
 
@@ -252,10 +252,10 @@ Altitude also has to be converted to pressure using the **geopotential height pr
 A **measuring tool, not the product API** (R7). It serves the same read patterns from each storage option so they can be load-tested side by side. It has no authentication, caching or anything else.
 
 - **`tools/Weather.ReadHarness`** is an ASP.NET Core minimal API on `http://localhost:5080`.
-  - [`IReadBackend.cs`](../tools/Weather.ReadHarness/IReadBackend.cs) defines `ReadSeriesAsync` (one cell, one level, every lead), `ReadProfileAsync` (one cell, one lead, every level) and `ReadAreaAsync` (a box of cells, one level, one lead). Answers must be exact float32.
-  - [`Catalogue.cs`](../tools/Weather.ReadHarness/Catalogue.cs) loads the coverage layout, parameters and complete runs from PostgreSQL once at startup. It maps lat/lon to the nearest cell and level values to indices.
-  - [`Backends/PostgresTileBackend.cs`](../tools/Weather.ReadHarness/Backends/PostgresTileBackend.cs) (`tiles`) reads today's v0.1.0 tiles the way an API author naturally would: fetch whole tiles with plain Npgsql, then slice in C#.
-  - [`Endpoints.cs`](../tools/Weather.ReadHarness/Endpoints.cs) is shaped like EDR:
+  - `IReadBackend.cs` defines `ReadSeriesAsync` (one cell, one level, every lead), `ReadProfileAsync` (one cell, one lead, every level) and `ReadAreaAsync` (a box of cells, one level, one lead). Answers must be exact float32.
+  - `Catalogue.cs` loads the coverage layout, parameters and complete runs from PostgreSQL once at startup. It maps lat/lon to the nearest cell and level values to indices.
+  - `Backends/PostgresTileBackend.cs` (`tiles`) reads today's v0.1.0 tiles the way an API author naturally would: fetch whole tiles with plain Npgsql, then slice in C#.
+  - `Endpoints.cs` is shaped like EDR:
     - `GET /{backend}/runs/{id}/position?parameter&lat&lon[&level]` (time series)
     - `/profile?parameter&lat&lon&leadMinutes`
     - `/area?parameter&leadMinutes[&level][&bbox=minLon,minLat,maxLon,maxLat]`
