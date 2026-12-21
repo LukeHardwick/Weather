@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/Weather.Benchmarks/Weather.Benchmarks.csproj" />
+    <Project Path="benchmarks/Weather.ReadBenchmarks/Weather.ReadBenchmarks.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Weather.Core/Weather.Core.csproj" />
