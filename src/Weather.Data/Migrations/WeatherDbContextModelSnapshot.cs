@@ -59,11 +59,17 @@ namespace Weather.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_coverage");
 
+                    b.HasAlternateKey("DatasetId", "Id")
+                        .HasName("ak_coverage_dataset_id_id");
+
                     b.HasIndex("DatasetId", "Name")
                         .IsUnique()
                         .HasDatabaseName("ix_coverage_dataset_id_name");
 
-                    b.ToTable("coverage", (string)null);
+                    b.ToTable("coverage", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_coverage", "min_latitude >= -90 AND max_latitude <= 90 AND min_latitude <= max_latitude AND min_longitude >= -180 AND max_longitude <= 180 AND min_longitude <= max_longitude");
+                        });
 
                     b.HasData(
                         new
@@ -151,6 +157,82 @@ namespace Weather.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Weather.Data.ExpectedFile", b =>
+                {
+                    b.Property<int>("RunId")
+                        .HasColumnType("integer")
+                        .HasColumnName("run_id");
+
+                    b.Property<string>("FileName")
+                        .HasColumnType("text")
+                        .HasColumnName("file_name");
+
+                    b.HasKey("RunId", "FileName")
+                        .HasName("pk_expected_file");
+
+                    b.ToTable("expected_file", (string)null);
+                });
+
+            modelBuilder.Entity("Weather.Data.FieldAvailability", b =>
+                {
+                    b.Property<short>("CoverageId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("coverage_id");
+
+                    b.Property<short>("ParameterId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("parameter_id");
+
+                    b.Property<DateTime>("ValidTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("valid_time");
+
+                    b.Property<short>("DatasetId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("dataset_id");
+
+                    b.Property<DateTime?>("IntervalEnd")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("interval_end");
+
+                    b.Property<DateTime?>("IntervalStart")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("interval_start");
+
+                    b.Property<short>("LevelCount")
+                        .HasColumnType("smallint")
+                        .HasColumnName("level_count");
+
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
+                    b.Property<string>("SourceSha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("source_sha256");
+
+                    b.Property<int>("TileCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("tile_count");
+
+                    b.HasKey("CoverageId", "ParameterId", "ValidTime")
+                        .HasName("pk_field_availability");
+
+                    b.HasIndex("DatasetId", "ParameterId")
+                        .HasDatabaseName("ix_field_availability_dataset_id_parameter_id");
+
+                    b.HasIndex("DatasetId", "ReferenceTime", "CoverageId")
+                        .HasDatabaseName("ix_field_availability_dataset_id_reference_time_coverage_id");
+
+                    b.ToTable("field_availability", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_field_availability_metadata", "tile_count > 0 AND level_count > 0 AND source_sha256 ~ '^[0-9A-F]{64}$'");
+
+                            t.HasCheckConstraint("ck_field_time", "valid_time >= reference_time AND (\n    (interval_start IS NULL AND interval_end IS NULL) OR\n    (interval_start IS NOT NULL AND interval_end IS NOT NULL AND\n     interval_start >= reference_time AND interval_start < interval_end AND interval_end = valid_time))");
+                        });
+                });
+
             modelBuilder.Entity("Weather.Data.Grid", b =>
                 {
                     b.Property<short>("Id")
@@ -201,7 +283,10 @@ namespace Weather.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_grid_code");
 
-                    b.ToTable("grid", (string)null);
+                    b.ToTable("grid", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_grid", "longitude_count > 0 AND latitude_count > 0 AND longitude_step > 0 AND latitude_step > 0");
+                        });
 
                     b.HasData(
                         new
@@ -248,6 +333,10 @@ namespace Weather.Data.Migrations
                         .HasColumnType("bigint")
                         .HasColumnName("size_bytes");
 
+                    b.Property<string>("SourceSha256")
+                        .HasColumnType("text")
+                        .HasColumnName("source_sha256");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasColumnType("text")
@@ -260,7 +349,10 @@ namespace Weather.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_ingested_file_run_id_file_name");
 
-                    b.ToTable("ingested_file", (string)null);
+                    b.ToTable("ingested_file", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_ingested_file", "size_bytes >= 0 AND ((status = 'failed' AND error IS NOT NULL AND source_sha256 IS NULL) OR (status IN ('ok','superseded') AND error IS NULL AND source_sha256 IS NOT NULL AND source_sha256 ~ '^[0-9A-F]{64}$'))");
+                        });
                 });
 
             modelBuilder.Entity("Weather.Data.ModelRun", b =>
@@ -304,14 +396,19 @@ namespace Weather.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_model_run");
 
+                    b.HasAlternateKey("DatasetId", "ReferenceTime", "CoverageId")
+                        .HasName("ak_model_runs_dataset_id_reference_time_coverage_id");
+
                     b.HasIndex("CoverageId")
                         .HasDatabaseName("ix_model_run_coverage_id");
 
-                    b.HasIndex("DatasetId", "ReferenceTime", "CoverageId")
-                        .IsUnique()
-                        .HasDatabaseName("ix_model_run_dataset_id_reference_time_coverage_id");
+                    b.HasIndex("DatasetId", "CoverageId")
+                        .HasDatabaseName("ix_model_run_dataset_id_coverage_id");
 
-                    b.ToTable("model_run", (string)null);
+                    b.ToTable("model_run", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_model_run", "max_lead_hours >= 0 AND status IN ('loading','partial','complete','failed')");
+                        });
                 });
 
             modelBuilder.Entity("Weather.Data.Parameter", b =>
@@ -363,11 +460,63 @@ namespace Weather.Data.Migrations
                     b.HasKey("Id")
                         .HasName("pk_parameter");
 
+                    b.HasAlternateKey("DatasetId", "Id")
+                        .HasName("ak_parameters_dataset_id_id");
+
                     b.HasIndex("DatasetId", "Code")
                         .IsUnique()
                         .HasDatabaseName("ix_parameter_dataset_id_code");
 
-                    b.ToTable("parameter", (string)null);
+                    b.ToTable("parameter", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_parameter", "(level_type = 'single' AND cardinality(levels) = 0) OR (level_type IN ('pressure','height') AND cardinality(levels) > 0)");
+                        });
+                });
+
+            modelBuilder.Entity("Weather.Data.StaticAvailability", b =>
+                {
+                    b.Property<short>("CoverageId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("coverage_id");
+
+                    b.Property<short>("ParameterId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("parameter_id");
+
+                    b.Property<short>("DatasetId")
+                        .HasColumnType("smallint")
+                        .HasColumnName("dataset_id");
+
+                    b.Property<short>("LevelCount")
+                        .HasColumnType("smallint")
+                        .HasColumnName("level_count");
+
+                    b.Property<DateTime>("ReferenceTime")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reference_time");
+
+                    b.Property<string>("SourceSha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("source_sha256");
+
+                    b.Property<int>("TileCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("tile_count");
+
+                    b.HasKey("CoverageId", "ParameterId")
+                        .HasName("pk_static_availability");
+
+                    b.HasIndex("DatasetId", "ParameterId")
+                        .HasDatabaseName("ix_static_availability_dataset_id_parameter_id");
+
+                    b.HasIndex("DatasetId", "ReferenceTime", "CoverageId")
+                        .HasDatabaseName("ix_static_availability_dataset_id_reference_time_coverage_id");
+
+                    b.ToTable("static_availability", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_static_availability_metadata", "tile_count > 0 AND level_count > 0 AND source_sha256 ~ '^[0-9A-F]{64}$'");
+                        });
                 });
 
             modelBuilder.Entity("Weather.Data.StaticTile", b =>
@@ -407,7 +556,10 @@ namespace Weather.Data.Migrations
                     b.HasIndex("ParameterId")
                         .HasDatabaseName("ix_static_tile_parameter_id");
 
-                    b.ToTable("static_tile", (string)null);
+                    b.ToTable("static_tile", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_static_tile", "tile_x >= 0 AND tile_y >= 0 AND level_count > 0 AND octet_length(data) IN (2056 * level_count, 4096 * level_count)");
+                        });
                 });
 
             modelBuilder.Entity("Weather.Data.Tile", b =>
@@ -481,7 +633,10 @@ namespace Weather.Data.Migrations
                     b.HasIndex("GridId")
                         .HasDatabaseName("ix_tile_scheme_grid_id");
 
-                    b.ToTable("tile_scheme", (string)null);
+                    b.ToTable("tile_scheme", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_tile_scheme", "tile_width = 32 AND tile_height = 32");
+                        });
 
                     b.HasData(
                         new
@@ -515,6 +670,35 @@ namespace Weather.Data.Migrations
                     b.Navigation("Grid");
                 });
 
+            modelBuilder.Entity("Weather.Data.ExpectedFile", b =>
+                {
+                    b.HasOne("Weather.Data.ModelRun", null)
+                        .WithMany("ExpectedFiles")
+                        .HasForeignKey("RunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_expected_file_model_runs_run_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.FieldAvailability", b =>
+                {
+                    b.HasOne("Weather.Data.Parameter", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId", "ParameterId")
+                        .HasPrincipalKey("DatasetId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_field_availability_parameters_dataset_id_parameter_id");
+
+                    b.HasOne("Weather.Data.ModelRun", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId", "ReferenceTime", "CoverageId")
+                        .HasPrincipalKey("DatasetId", "ReferenceTime", "CoverageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_field_availability_model_runs_dataset_id_reference_time_cov");
+                });
+
             modelBuilder.Entity("Weather.Data.IngestedFile", b =>
                 {
                     b.HasOne("Weather.Data.ModelRun", null)
@@ -527,19 +711,20 @@ namespace Weather.Data.Migrations
 
             modelBuilder.Entity("Weather.Data.ModelRun", b =>
                 {
-                    b.HasOne("Weather.Data.Coverage", null)
-                        .WithMany()
-                        .HasForeignKey("CoverageId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired()
-                        .HasConstraintName("fk_model_run_coverage_coverage_id");
-
                     b.HasOne("Weather.Data.Dataset", null)
                         .WithMany()
                         .HasForeignKey("DatasetId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_model_run_dataset_dataset_id");
+
+                    b.HasOne("Weather.Data.Coverage", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId", "CoverageId")
+                        .HasPrincipalKey("DatasetId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_model_run_coverage_dataset_id_coverage_id");
                 });
 
             modelBuilder.Entity("Weather.Data.Parameter", b =>
@@ -550,6 +735,25 @@ namespace Weather.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_parameter_dataset_dataset_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.StaticAvailability", b =>
+                {
+                    b.HasOne("Weather.Data.Parameter", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId", "ParameterId")
+                        .HasPrincipalKey("DatasetId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_static_availability_parameters_dataset_id_parameter_id");
+
+                    b.HasOne("Weather.Data.ModelRun", null)
+                        .WithMany()
+                        .HasForeignKey("DatasetId", "ReferenceTime", "CoverageId")
+                        .HasPrincipalKey("DatasetId", "ReferenceTime", "CoverageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_static_availability_model_runs_dataset_id_reference_time_co");
                 });
 
             modelBuilder.Entity("Weather.Data.StaticTile", b =>
@@ -577,6 +781,11 @@ namespace Weather.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_tile_scheme_grid_grid_id");
+                });
+
+            modelBuilder.Entity("Weather.Data.ModelRun", b =>
+                {
+                    b.Navigation("ExpectedFiles");
                 });
 #pragma warning restore 612, 618
         }

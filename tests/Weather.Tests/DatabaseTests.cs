@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Weather.Core;
@@ -11,7 +12,9 @@ namespace Weather.Tests;
 /// </summary>
 public sealed class PartitionTests : IAsyncLifetime
 {
+    private static readonly string TestDigest = new('A', 64);
     private const string Partition = "tile_20990101";
+    private const string TestStaticParamCode = "__test_static_orography__";
     private NpgsqlDataSource? _dataSource;
 
     public async ValueTask InitializeAsync()
@@ -19,15 +22,110 @@ public sealed class PartitionTests : IAsyncLifetime
         var connectionString = WeatherConfiguration.ForTools().GetConnectionString(WeatherConfiguration.ConnectionStringName);
         Assert.SkipWhen(string.IsNullOrEmpty(connectionString), "ConnectionStrings:Weather is not configured.");
         _dataSource = NpgsqlDataSource.Create(connectionString);
-        await DropPartitionAsync();
+        await CleanupTestArtifactsAsync();
     }
 
     public async ValueTask DisposeAsync()
     {
         if (_dataSource is not null)
         {
-            await DropPartitionAsync();
+            await CleanupTestArtifactsAsync();
             await _dataSource.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SchemaGuardRequiresExactlyTheDeployedMigrations()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DbContextOptionsBuilder<WeatherDbContext>();
+        WeatherDbContext.Configure(options, _dataSource!);
+        await using var db = new WeatherDbContext(options.Options);
+        Assert.True(await db.HasCurrentSchemaAsync(ct));
+
+        // Shadow history for this connection only, leaving the real schema untouched.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TEMP TABLE "__EFMigrationsHistory" ON COMMIT DROP AS
+            SELECT * FROM "__EFMigrationsHistory" WITH NO DATA
+            """, ct);
+        Assert.False(await db.HasCurrentSchemaAsync(ct));
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO "__EFMigrationsHistory" VALUES ('20990101000000_Unknown', '10.0.0')
+            """, ct);
+        Assert.False(await db.HasCurrentSchemaAsync(ct));
+    }
+
+    [Fact]
+    public async Task RunCannotUseAnotherDatasetsCoverage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var conn = await _dataSource!.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var cmd = new NpgsqlCommand("""
+            WITH other AS (
+                INSERT INTO dataset (code, name, provider, licence, source_uri, grid_id)
+                VALUES ('__test_other__','other','test','test','test',1) RETURNING id
+            )
+            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at)
+            SELECT id, now(), 'loading', 1, 6, now() FROM other
+            """, conn, tx);
+        var error = await Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteNonQueryAsync(ct));
+        Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
+    }
+
+    [Fact]
+    public async Task ProductionSchemaHasNoFloatOnlyReaders()
+    {
+        await using var cmd = _dataSource!.CreateCommand("""
+            SELECT to_regprocedure('tile_value(bytea,integer)') IS NULL
+               AND to_regprocedure('tile_values(bytea)') IS NULL
+               AND to_regclass('tile') IS NOT NULL
+            """);
+        Assert.True((bool)(await cmd.ExecuteScalarAsync(TestContext.Current.CancellationToken))!);
+    }
+
+    [Fact]
+    public async Task ProductionSeedsAndCompressionMatchTheCodec()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await new TileStore(_dataSource!).EnsureTilePartitionAsync(new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc), ct);
+        await using var cmd = _dataSource!.CreateCommand("""
+            SELECT (SELECT count(*) = 2 FROM coverage c JOIN dataset d ON c.dataset_id = d.id
+                    JOIN grid g ON d.grid_id = g.id JOIN tile_scheme s ON s.grid_id = g.id
+                    WHERE d.code = 'global-deterministic-10km' AND d.id = 1 AND g.id = 1 AND s.id = 1
+                      AND (c.id, c.name) IN ((1,'MissionLand'),(2,'World'))
+                      AND g.longitude_count = 2560 AND g.latitude_count = 1920
+                      AND s.tile_width = 32 AND s.tile_height = 32)
+               AND (SELECT count(*) = 3 FROM pg_attribute WHERE attname = 'data' AND attcompression = 'l'
+                    AND attrelid IN ('tile'::regclass, 'tile_20990101'::regclass, 'static_tile'::regclass))
+            """);
+        Assert.True((bool)(await cmd.ExecuteScalarAsync(ct))!);
+    }
+
+    [Fact]
+    public async Task BothTileTablesRejectMalformedShapes()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var parameter = await InsertTestParameterAsync(TestStaticParamCode, ct);
+        var time = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        await new TileStore(_dataSource!).EnsureTilePartitionAsync(time, ct);
+        foreach (var sql in new[]
+        {
+            "INSERT INTO tile (coverage_id, parameter_id, reference_time, valid_time, tile_y, tile_x, level_count, data) VALUES (1,$1,$2,$2,0,0,$3,$4)",
+            "INSERT INTO static_tile (coverage_id, parameter_id, reference_time, tile_y, tile_x, level_count, data) VALUES (1,$1,$2,0,0,$3,$4)"
+        })
+        {
+            foreach (var (levels, bytes) in new[] { (0, 0), (1, 2055), (2, 4096), (2, 8193) })
+            {
+                await using var cmd = _dataSource!.CreateCommand(sql);
+                cmd.Parameters.AddWithValue(parameter);
+                cmd.Parameters.AddWithValue(time);
+                cmd.Parameters.AddWithValue(levels);
+                cmd.Parameters.AddWithValue(new byte[bytes]);
+                var error = await Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteNonQueryAsync(ct));
+                Assert.Equal(PostgresErrorCodes.CheckViolation, error.SqlState);
+            }
         }
     }
 
@@ -119,45 +217,124 @@ public sealed class PartitionTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task TileStore_GetTileReferenceTime_DetectsNewerAndOlderRuns()
+    public async Task TileStore_WriteDynamicFile_EnforcesNewerReferenceTimeWins()
     {
         var ct = TestContext.Current.CancellationToken;
+        var store = new TileStore(_dataSource!);
         var validTime = new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc);
         var olderRef = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var newerRef = new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc);
+        await store.EnsureTilePartitionAsync(validTime, ct);
 
-        await using var conn = await _dataSource!.OpenConnectionAsync(ct);
-        await EnsurePartitionAsync(conn, validTime, ct);
+        var paramId = await InsertTestParameterAsync(TestStaticParamCode, ct);
+        var olderRunId = await InsertModelRunAsync(olderRef, ct);
+        var newerRunId = await InsertModelRunAsync(newerRef, ct);
 
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 1);
-        using var slab1 = TestSlabs.Make(range, [1f, 2f, 3f, 4f]);
+        var scheme = TileScheme.Default;
+        var range = new CellRange(0, 31, 0, 63);
+        using var slab1 = TestSlabs.Make(range, new float[2048]);
         using var batch1 = TileBuilder.Build(scheme, range, slab1);
-        using var slab2 = TestSlabs.Make(range, [10f, 20f, 30f, 40f]);
+        using var slab2 = TestSlabs.Make(range, MixedField());
         using var batch2 = TileBuilder.Build(scheme, range, slab2);
 
-        await using (var tx = await conn.BeginTransactionAsync(ct))
-        {
-            Assert.Null(await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct));
-            await TileCopyWriter.CopyAsync(conn, "tile", validTime, olderRef, coverageId: 1, parameterId: 999, batch1, ct);
-            await tx.CommitAsync(ct);
-        }
+        var first = await store.WriteDynamicFileAsync(
+            new TileFileWrite(olderRunId, "older.nc", 16, CoverageId: 1, ParameterId: paramId, olderRef, TestDigest, validTime), batch1, ct);
+        Assert.True(first.Written);
+        Assert.Equal(2, first.Tiles);
 
-        await using (var tx = await conn.BeginTransactionAsync(ct))
-        {
-            var existing = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
-            Assert.Equal(olderRef, existing);
-            await TileStore.DeleteTilesAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
-            await TileCopyWriter.CopyAsync(conn, "tile", validTime, newerRef, coverageId: 1, parameterId: 999, batch2, ct);
-            await tx.CommitAsync(ct);
-        }
+        var overwritten = await store.WriteDynamicFileAsync(
+            new TileFileWrite(newerRunId, "newer.nc", 16, CoverageId: 1, ParameterId: paramId, newerRef, TestDigest, validTime), batch2, ct);
+        Assert.True(overwritten.Written);
+        Assert.Equal(2, overwritten.Tiles);
+        Assert.Equal(6152, overwritten.Bytes);
 
-        await using (var tx = await conn.BeginTransactionAsync(ct))
-        {
-            var existing = await TileStore.GetTileReferenceTimeAsync(conn, tx, coverageId: 1, parameterId: 999, validTime, ct);
-            Assert.Equal(newerRef, existing);
-            Assert.True(existing > olderRef);
-        }
+        // A metadata constraint failure after COPY rolls the whole replacement back.
+        var invalid = new TileFileWrite(newerRunId, "newer.nc", 23, 1, paramId, newerRef, "bad", validTime);
+        var rejected = await Assert.ThrowsAsync<PostgresException>(() => store.WriteDynamicFileAsync(invalid, batch1, ct));
+        Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
+
+        // A failed correction must preserve the previously committed digest and outcome.
+        await store.RecordFileFailureAsync(newerRunId, "newer.nc", 23, "correction failed", ct);
+        await using var outcome = _dataSource!.CreateCommand(
+            "SELECT source_sha256 FROM ingested_file WHERE run_id = $1 AND file_name = 'newer.nc' AND status = 'ok' AND size_bytes = 16");
+        outcome.Parameters.AddWithValue(newerRunId);
+        Assert.Equal(TestDigest, (string?)await outcome.ExecuteScalarAsync(ct));
+
+        // Older run arriving after a newer run must be marked superseded without overwriting stored tiles.
+        var superseded = await store.WriteDynamicFileAsync(
+            new TileFileWrite(olderRunId, "older-late.nc", 16, CoverageId: 1, ParameterId: paramId, olderRef, TestDigest, validTime), batch1, ct);
+        Assert.False(superseded.Written);
+        Assert.Equal(0, superseded.Tiles);
+
+        await CheckMixedTilesAsync($"SELECT data FROM tile WHERE parameter_id = {paramId} AND valid_time = $1 ORDER BY tile_x", validTime, ct);
+        await using var published = _dataSource!.CreateCommand("""
+            SELECT reference_time FROM field_availability
+            WHERE coverage_id = 1 AND parameter_id = $1 AND valid_time = $2 AND source_sha256 = $3
+              AND tile_count = 2 AND level_count = 1 AND interval_start IS NULL AND interval_end IS NULL
+            """);
+        published.Parameters.AddWithValue(paramId);
+        published.Parameters.AddWithValue(validTime);
+        published.Parameters.AddWithValue(TestDigest);
+        Assert.Equal(newerRef, await published.ExecuteScalarAsync(ct));
+
+        await using var checkTile = _dataSource!.CreateCommand(
+            $"SELECT reference_time FROM tile WHERE coverage_id = 1 AND parameter_id = {paramId} AND valid_time = $1 LIMIT 1");
+        checkTile.Parameters.AddWithValue(validTime);
+        Assert.Equal(newerRef, ((DateTime)(await checkTile.ExecuteScalarAsync(ct))!).ToUniversalTime());
+
+        await using var checkFile = _dataSource.CreateCommand(
+            "SELECT status FROM ingested_file WHERE run_id = $1 AND file_name = 'older-late.nc'");
+        checkFile.Parameters.AddWithValue(olderRunId);
+        Assert.Equal("superseded", (string?)await checkFile.ExecuteScalarAsync(ct));
+    }
+
+    [Fact]
+    public async Task TileStore_WriteStaticFile_WritesOnceAndSkipsDecodingOnSubsequentRuns()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = new TileStore(_dataSource!);
+        var run1Ref = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var run2Ref = new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc);
+        var run1Id = await InsertModelRunAsync(run1Ref, ct);
+        var run2Id = await InsertModelRunAsync(run2Ref, ct);
+        var paramId = await InsertTestParameterAsync(TestStaticParamCode, ct);
+
+        var range = new CellRange(0, 31, 0, 63);
+        using var slab = TestSlabs.Make(range, MixedField());
+        using var batch = TileBuilder.Build(TileScheme.Default, range, slab);
+
+        var first = await store.WriteStaticFileAsync(
+            new TileFileWrite(run1Id, "orog-00z.nc", 16, CoverageId: 1, paramId, run1Ref, TestDigest),
+            (writeBatch, token) => writeBatch(batch, token),
+            ct);
+        Assert.True(first.Written);
+        Assert.Equal(2, first.Tiles);
+
+        var secondDecoded = false;
+        var second = await store.WriteStaticFileAsync(
+            new TileFileWrite(run2Id, "orog-06z.nc", 16, CoverageId: 1, paramId, run2Ref, TestDigest),
+            (_, _) =>
+            {
+                secondDecoded = true;
+                return Task.CompletedTask;
+            },
+            ct);
+        Assert.False(second.Written);
+        Assert.False(secondDecoded);
+        await using var published = _dataSource!.CreateCommand("""
+            SELECT reference_time FROM static_availability
+            WHERE coverage_id = 1 AND parameter_id = $1 AND source_sha256 = $2 AND tile_count = 2 AND level_count = 1
+            """);
+        published.Parameters.AddWithValue(paramId);
+        published.Parameters.AddWithValue(TestDigest);
+        Assert.Equal(run1Ref, await published.ExecuteScalarAsync(ct));
+        Assert.Equal(6152, first.Bytes);
+        await CheckMixedTilesAsync("SELECT data FROM static_tile WHERE parameter_id = $1 ORDER BY tile_x", paramId, ct);
+
+        await using var checkFile = _dataSource!.CreateCommand(
+            "SELECT status FROM ingested_file WHERE run_id = $1 AND file_name = 'orog-06z.nc'");
+        checkFile.Parameters.AddWithValue(run2Id);
+        Assert.Equal("superseded", (string?)await checkFile.ExecuteScalarAsync(ct));
     }
 
     [Fact]
@@ -188,7 +365,7 @@ public sealed class PartitionTests : IAsyncLifetime
         var ct = TestContext.Current.CancellationToken;
         await using var conn = await _dataSource!.OpenConnectionAsync(ct);
         var validTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var partition = Weather.Ingest.Ingester.PartitionNameFor(validTime);
+        var partition = TileStore.PartitionNameFor(validTime);
         Assert.Equal(Partition, partition);
         await EnsurePartitionAsync(conn, validTime, ct);
 
@@ -214,6 +391,53 @@ public sealed class PartitionTests : IAsyncLifetime
         Assert.IsNotType<DBNull>(lastAnalyze);
     }
 
+    private static float[] MixedField()
+    {
+        var field = new float[2048];
+        field[0] = 42.5f;
+        field[32] = BitConverter.Int32BitsToSingle(0x7fc00012);
+        return field;
+    }
+
+    private async Task CheckMixedTilesAsync<T>(string sql, T key, CancellationToken ct) where T : struct
+    {
+        await using var cmd = _dataSource!.CreateCommand(sql);
+        cmd.Parameters.AddWithValue(key);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        foreach (var (bytes, index) in new[] { (2056, 0), (4096, 32) })
+        {
+            Assert.True(await reader.ReadAsync(ct));
+            var payload = reader.GetFieldValue<byte[]>(0);
+            Assert.Equal(bytes, payload.Length);
+            var value = new TileCodec(TileScheme.Default, 1, payload).ReadCell(0, 0);
+            Assert.Equal(BitConverter.SingleToInt32Bits(MixedField()[index]), BitConverter.SingleToInt32Bits(value));
+        }
+
+        Assert.False(await reader.ReadAsync(ct));
+    }
+
+    private async Task<int> InsertModelRunAsync(DateTime referenceTime, CancellationToken ct)
+    {
+        await using var cmd = _dataSource!.CreateCommand("""
+            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at)
+            VALUES (1, $1, 'loading', 1, 6, now())
+            RETURNING id
+            """);
+        cmd.Parameters.AddWithValue(referenceTime);
+        return (int)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
+    private async Task<short> InsertTestParameterAsync(string code, CancellationToken ct)
+    {
+        await using var cmd = _dataSource!.CreateCommand("""
+            INSERT INTO parameter (dataset_id, code, variable_name, units, level_type, levels)
+            VALUES (1, $1, 'surface_altitude', 'm', 'single', ARRAY[]::real[])
+            RETURNING id
+            """);
+        cmd.Parameters.AddWithValue(code);
+        return (short)(await cmd.ExecuteScalarAsync(ct))!;
+    }
+
     private static async Task EnsurePartitionAsync(NpgsqlConnection conn, DateTime validTime, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand("SELECT ensure_tile_partition($1)", conn);
@@ -221,9 +445,17 @@ public sealed class PartitionTests : IAsyncLifetime
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    private async Task DropPartitionAsync()
+    private async Task CleanupTestArtifactsAsync()
     {
-        await using var drop = _dataSource!.CreateCommand($"DROP TABLE IF EXISTS {Partition}");
-        await drop.ExecuteNonQueryAsync();
+        await using var cmd = _dataSource!.CreateCommand($"""
+            DELETE FROM field_availability WHERE parameter_id IN (SELECT id FROM parameter WHERE code = '{TestStaticParamCode}');
+            DELETE FROM static_availability WHERE parameter_id IN (SELECT id FROM parameter WHERE code = '{TestStaticParamCode}');
+            DELETE FROM static_tile WHERE parameter_id IN (SELECT id FROM parameter WHERE code = '{TestStaticParamCode}');
+            DELETE FROM parameter WHERE code = '{TestStaticParamCode}';
+            DELETE FROM model_run WHERE dataset_id = 1 AND coverage_id = 1 AND reference_time IN
+                (TIMESTAMPTZ '2099-01-01 00:00Z', TIMESTAMPTZ '2099-01-01 06:00Z');
+            DROP TABLE IF EXISTS {Partition};
+            """);
+        await cmd.ExecuteNonQueryAsync();
     }
 }

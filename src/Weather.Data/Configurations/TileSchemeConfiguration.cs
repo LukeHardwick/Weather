@@ -8,7 +8,8 @@ public sealed class TileSchemeConfiguration : IEntityTypeConfiguration<TileSchem
 {
     public void Configure(EntityTypeBuilder<TileSchemeEntity> builder)
     {
-        builder.ToTable("tile_scheme");
+        builder.ToTable("tile_scheme", t => t.HasCheckConstraint("ck_tile_scheme",
+            "tile_width = 32 AND tile_height = 32"));
         builder.HasOne<Grid>()
             .WithMany()
             .HasForeignKey(x => x.GridId)

@@ -13,5 +13,7 @@ public sealed class StaticTile
     public short TileX { get; set; }
     public short LevelCount { get; set; }
     public DateTime ReferenceTime { get; set; }
+
+    /// <summary>Little-endian packed levels or whole-tile float32. Read with Weather.Core.TileCodec.</summary>
     public byte[] Data { get; set; } = [];
 }

@@ -4,8 +4,6 @@ namespace Weather.Data;
 /// One parameter's values for TileHeight x TileWidth cells, all levels, for one forecast valid time.
 /// Keyed by (coverage_id, parameter_id, valid_time, tile_y, tile_x) with reference_time stored as provenance
 /// so overlapping runs resolve cleanly (newer reference_time wins) and consumers query valid_time directly.
-/// Data holds the float32 values exactly as read, as little-endian bytes (bytea), in [level][y][x] order
-/// (see TileScheme.ValueIndex and TileData; in SQL, tile_value and tile_values).
 /// Stored in a table partitioned by UTC day of ValidTime.
 /// </summary>
 public sealed class Tile
@@ -17,5 +15,7 @@ public sealed class Tile
     public short TileY { get; set; }
     public short TileX { get; set; }
     public short LevelCount { get; set; }
+
+    /// <summary>Little-endian packed levels or whole-tile float32. Read with Weather.Core.TileCodec.</summary>
     public byte[] Data { get; set; } = [];
 }

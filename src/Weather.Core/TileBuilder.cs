@@ -1,18 +1,17 @@
 using System.Buffers;
-using System.Runtime.InteropServices;
 
 namespace Weather.Core;
 
 /// <summary>
-/// One tile's values as little-endian float32 bytes, exactly as read from the source file (NaN and ±Infinity
-/// included). Order is [level][y][x]; see <see cref="TileScheme.ValueIndex"/> and <see cref="TileData"/>.
-/// <see cref="Data"/> slices a pooled buffer owned by its <see cref="TileBatch"/> and is valid only while that
+/// One tile's encoded values. Both signed zeros become +0. NaN bits and infinities are preserved.
+/// Logical order is [level][y][x]. See <see cref="TileScheme.ValueIndex"/> and <see cref="TileCodec"/>.
+/// <see cref="Data"/> may slice a pooled buffer owned by its <see cref="TileBatch"/> and is valid only while that
 /// batch has not been disposed.
 /// </summary>
 public readonly record struct BuiltTile(int TileY, int TileX, int LevelCount, ReadOnlyMemory<byte> Data);
 
 /// <summary>
-/// All tiles built for one file or band, backed by a single pooled byte buffer (review item P2).
+/// All tiles built for one file or band, using a pooled buffer plus individual raw fallback arrays.
 /// Dispose after writing to return the buffer to <see cref="ArrayPool{T}.Shared"/>.
 /// </summary>
 public sealed class TileBatch : IDisposable
@@ -53,7 +52,13 @@ public sealed class TileBatch : IDisposable
         get
         {
             ObjectDisposedException.ThrowIf(_slab is null, this);
-            return _tiles.Length == 0 ? 0L : (long)_tiles.Length * _tiles[0].Data.Length;
+            long total = 0;
+            foreach (var tile in _tiles)
+            {
+                total += tile.Data.Length;
+            }
+
+            return total;
         }
     }
 
@@ -75,7 +80,7 @@ public static class TileBuilder
     /// <param name="slab">Decoded field values for one lead time (all levels).</param>
     public static TileBatch Build(TileScheme scheme, CellRange range, FieldSlab slab)
     {
-        TileData.EnsureLittleEndian();
+        TileCodec.EnsureLittleEndian();
         var tny = scheme.TileHeight;
         var tnx = scheme.TileWidth;
         if (tny <= 0 || tnx <= 0)
@@ -109,7 +114,10 @@ public static class TileBuilder
 
         var (ty0, ty1, tx0, tx1) = scheme.TileRange(range);
         var tileCount = checked((ty1 - ty0 + 1) * (tx1 - tx0 + 1));
-        var tileBytes = checked(nLevels * tny * tnx * sizeof(float));
+        var pack = scheme == TileScheme.Default;
+        var rawBytes = checked(nLevels * tny * tnx * sizeof(float));
+        var tileBytes = pack ? checked(nLevels * TileCodec.BlockBytes) : rawBytes;
+        Span<float> scratch = stackalloc float[TileCodec.Cells];
 
         var tiles = new BuiltTile[tileCount];
         var buf = ArrayPool<byte>.Shared.Rent(checked(tileCount * tileBytes));
@@ -123,19 +131,19 @@ public static class TileBuilder
                     var r0 = ty * tny - range.I0;
                     var c0 = tx * tnx - range.J0;
                     var offset = idx * tileBytes;
-                    var values = MemoryMarshal.Cast<byte, float>(buf.AsSpan(offset, tileBytes));
-                    var n = 0;
-                    for (var k = 0; k < nLevels; k++)
+                    var data = buf.AsMemory(offset, tileBytes);
+                    if (!pack || !TileCodec.TryPack(slab, r0, c0, range.Cols, scratch, data.Span))
                     {
-                        var level = slab.LevelSpan(k);
-                        for (var y = 0; y < tny; y++)
+                        if (pack)
                         {
-                            level.Slice((r0 + y) * range.Cols + c0, tnx).CopyTo(values[n..]);
-                            n += tnx;
+                            // A single failed level invalidates the entire packed tile.
+                            data = new byte[rawBytes];
                         }
+
+                        TileCodec.WriteRaw(slab, r0, c0, range.Cols, scheme, data.Span);
                     }
 
-                    tiles[idx] = new BuiltTile(ty, tx, nLevels, buf.AsMemory(offset, tileBytes));
+                    tiles[idx] = new BuiltTile(ty, tx, nLevels, data);
                     idx++;
                 }
             }
@@ -146,29 +154,6 @@ public static class TileBuilder
         {
             ArrayPool<byte>.Shared.Return(buf);
             throw;
-        }
-    }
-}
-
-/// <summary>
-/// Reads a tile's data: little-endian IEEE 754 float32 values, 4 bytes each, in [level][y][x] order.
-/// In SQL, use tile_value(data, index) or tile_values(data) (created by the migrations).
-/// </summary>
-public static class TileData
-{
-    /// <summary>The values, without copying.</summary>
-    public static ReadOnlySpan<float> Values(ReadOnlySpan<byte> data)
-    {
-        EnsureLittleEndian();
-        return MemoryMarshal.Cast<byte, float>(data);
-    }
-
-    /// <summary>The bytes are reinterpreted in place, which is only correct on a little-endian machine.</summary>
-    internal static void EnsureLittleEndian()
-    {
-        if (!BitConverter.IsLittleEndian)
-        {
-            throw new PlatformNotSupportedException("Tile data is little-endian float32; big-endian machines are not supported.");
         }
     }
 }

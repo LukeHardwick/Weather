@@ -82,7 +82,7 @@ public class TileBuilderTests
         Assert.Equal(2, batch.Count);
         var right = batch.Tiles.Single(t => t.TileX == 1);
         // index = (level * 2 + y) * 2 + x ; level 1, y 1, x 0 -> col 2
-        Assert.Equal(112f, TileData.Values(right.Data.Span)[scheme.ValueIndex(1, 1, 0)]);
+        Assert.Equal(112f, new TileCodec(scheme, 2, right.Data.Span).ReadCell(1, 2));
         Assert.Equal((1 * 2 + 1) * 2 + 0, scheme.ValueIndex(1, 1, 0));
     }
 
@@ -111,7 +111,9 @@ public class TileBuilderTests
         using var batch = TileBuilder.Build(scheme, range, slab);
         var tile = batch.Tiles.Single();
 
-        Assert.Equal(field, TileData.Values(tile.Data.Span).ToArray());
+        var decoded = new float[4];
+        new TileCodec(scheme, 1, tile.Data.Span).DecodeLevel(0, decoded);
+        Assert.Equal(field, decoded);
         // Little-endian IEEE 754: 1.23456789f is 0x3F9E0652.
         Assert.Equal([0x52, 0x06, 0x9E, 0x3F], tile.Data.Span[..4].ToArray());
     }

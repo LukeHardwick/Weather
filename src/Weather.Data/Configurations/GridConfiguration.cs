@@ -8,7 +8,8 @@ public sealed class GridConfiguration : IEntityTypeConfiguration<Grid>
 {
     public void Configure(EntityTypeBuilder<Grid> builder)
     {
-        builder.ToTable("grid");
+        builder.ToTable("grid", t => t.HasCheckConstraint("ck_grid",
+            "longitude_count > 0 AND latitude_count > 0 AND longitude_step > 0 AND latitude_step > 0"));
         builder.HasIndex(x => x.Code).IsUnique();
 
         var g = GlobalGrid.MetOfficeGlobal10km;

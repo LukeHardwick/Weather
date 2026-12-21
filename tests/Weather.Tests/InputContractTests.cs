@@ -52,6 +52,31 @@ public sealed class InputContractTests
     }
 
     [Fact]
+    public void PartialRerunOnlyCompletesWhenDurableKeysCoverTheManifest()
+    {
+        var name = DatasetDefinition.FileName(Start, 1, Temperature);
+        var options = new IngestOptions { Parameters = [Temperature] };
+        Assert.Throws<InputException>(() => InputPlanner.Plan([name], options, new()));
+        Assert.Throws<InputException>(() => InputPlanner.Plan([name], new(), new()));
+        var run = Assert.Single(InputPlanner.Plan([name, "a.nc.part", ".temp.nc"], options, new(Subset: true)));
+        Assert.Single(run.Files);
+        Assert.Equal("partial", Ingester.DetermineRunStatus(run, [name], 0));
+        var previous = run.Expected.Remove(name);
+        Assert.Equal("partial", Ingester.DetermineRunStatus(run, previous.Append("other.nc"), 0));
+        Assert.Equal("complete", Ingester.DetermineRunStatus(run, previous.Append(name), 0));
+        Assert.Equal("failed", Ingester.DetermineRunStatus(run, run.Expected, 1));
+    }
+
+    [Fact]
+    public void BackfillNeverAddsAnOperationalKey()
+    {
+        var name = DatasetDefinition.FileName(Start, 8, Temperature);
+        var run = Assert.Single(InputPlanner.Plan([name], new() { MinLeadHours = 7, MaxLeadHours = 12 }, new(Subset: true)));
+        Assert.DoesNotContain(name, run.Expected);
+        Assert.Equal("partial", Ingester.DetermineRunStatus(run, [name], 0));
+    }
+
+    [Fact]
     public void WrongGridUnitsAndReversedPressureLevelsAreRejected()
     {
         var d = Definition.Parameters[Temperature];

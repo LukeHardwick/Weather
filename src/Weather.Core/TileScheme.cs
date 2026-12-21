@@ -53,4 +53,34 @@ public sealed record TileScheme(int TileWidth, int TileHeight)
         Math.Min(grid.LatitudeCount - 1, (r.I1 / TileHeight + 1) * TileHeight - 1),
         r.J0 / TileWidth * TileWidth,
         Math.Min(grid.LongitudeCount - 1, (r.J1 / TileWidth + 1) * TileWidth - 1));
+
+    /// <summary>
+    /// Splits a coverage range into horizontal bands so no single slab/batch exceeds <paramref name="maxBandBytes"/>
+    /// (default 64 MiB), aligned to 128-row Met Office HDF5 chunks when possible. Small coverages and single-level
+    /// global fields fit in one band; multi-level global fields stream in 128-row bands so memory stays bounded.
+    /// </summary>
+    public IReadOnlyList<CellRange> SplitBands(CellRange range, int levelCount, long maxBandBytes = 64L * 1024 * 1024)
+    {
+        var bytesPerTileRow = (long)Math.Max(1, levelCount) * TileHeight * range.Cols * sizeof(float);
+        var tileRowsPerBand = (int)Math.Max(1, maxBandBytes / bytesPerTileRow);
+        if (TileHeight <= 128 && tileRowsPerBand * TileHeight >= 128)
+        {
+            var chunkTileRows = 128 / TileHeight;
+            tileRowsPerBand = tileRowsPerBand / chunkTileRows * chunkTileRows;
+        }
+
+        var bandRows = tileRowsPerBand * TileHeight;
+        if (bandRows >= range.Rows)
+        {
+            return [range];
+        }
+
+        var bands = new List<CellRange>((range.Rows + bandRows - 1) / bandRows);
+        for (var i0 = range.I0; i0 <= range.I1; i0 += bandRows)
+        {
+            bands.Add(new CellRange(i0, Math.Min(range.I1, i0 + bandRows - 1), range.J0, range.J1));
+        }
+
+        return bands;
+    }
 }

@@ -16,7 +16,9 @@ public static class WeatherDataServiceCollectionExtensions
     {
         var connectionString = WeatherConfiguration.WithDefaultCommandTimeout(
             WeatherConfiguration.GetConnectionString(configuration));
-        services.AddNpgsqlDataSource(connectionString);
+        var settings = new NpgsqlConnectionStringBuilder(connectionString);
+        settings.Options = $"{settings.Options} -c synchronous_commit=on".Trim();
+        services.AddNpgsqlDataSource(settings.ConnectionString);
         services.AddSingleton<TileStore>();
         services.AddPooledDbContextFactory<WeatherDbContext>((sp, options) =>
             WeatherDbContext.Configure(options, sp.GetRequiredService<NpgsqlDataSource>()));
@@ -29,7 +31,7 @@ public static class WeatherConfiguration
     /// <summary>Key under ConnectionStrings; set via appsettings, ConnectionStrings__Weather or user secrets.</summary>
     public const string ConnectionStringName = "Weather";
 
-    /// <summary>Default Npgsql command timeout (seconds) when not set in the connection string (review item B8).</summary>
+    /// <summary>Default Npgsql command timeout (seconds) when not set in the connection string.</summary>
     public const int DefaultCommandTimeoutSeconds = 300;
 
     public static string GetConnectionString(IConfiguration configuration) =>
