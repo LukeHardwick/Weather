@@ -37,14 +37,13 @@ internal sealed partial class Ingester(
         var pending = await ResolvePendingFilesAsync(db, layout, plan, scope, ct);
         var parameters = await RegisterParametersAsync(db, layout.Dataset.Id, plan, ct);
 
-        foreach (var run in plan.Runs)
+        foreach (var work in pending)
         {
-            var levels = run.Files.Max(f => DatasetDefinition.Current.Parameters[f.ParameterCode].LevelCount);
+            var levels = work.Input.Files.Max(f => f.Definition.LevelCount);
             var budget = WorkerBudget.For(layout, levels, _options.EffectiveConcurrency, writerLimit);
-            var summary = new IngestSummary(run, run.Files.Sum(f => plan.Revisions[f.Path].Stamp.Length),
-                budget.Decoders, budget.Writers);
+            var summary = new IngestSummary(work.Input.Plan, work.Input.SourceBytes, budget.Decoders, budget.Writers);
             Summaries.Add(summary);
-            await IngestRunAsync(db, layout, run, pending[run.ReferenceTime], parameters, summary, ct);
+            await IngestRunAsync(db, layout, work, parameters, summary, ct);
             if (summary.Error == "database")
             {
                 break;
@@ -69,39 +68,42 @@ internal sealed partial class Ingester(
         }
     }
 
-    private static async Task<Dictionary<DateTime, List<PendingFile>>> ResolvePendingFilesAsync(
+    private sealed record PendingRun(ValidatedRun Input, ModelRun? Existing, List<ValidatedFile> Files);
+
+    private static async Task<List<PendingRun>> ResolvePendingFilesAsync(
         WeatherDbContext db, CoverageLayout layout, InputPlan plan, InputScope scope, CancellationToken ct)
     {
-        // Resolve every revision under the coverage lock before starting new work.
-        var pending = new Dictionary<DateTime, List<PendingFile>>();
-        foreach (var run in plan.Runs)
+        // Check all revisions under the coverage lock before starting any run.
+        var pending = new List<PendingRun>();
+        foreach (var input in plan.Runs)
         {
-            var files = new List<PendingFile>();
-            pending.Add(run.ReferenceTime, files);
-            var stored = await db.ModelRuns.AsNoTracking()
+            var run = input.Plan;
+            var stored = await db.ModelRuns
                 .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id
                     && r.ReferenceTime == run.ReferenceTime)
-                .Select(r => r.ExpectedFiles.Select(f => f.FileName).ToList()).SingleOrDefaultAsync(ct);
-            if (stored is not null && !run.Expected.SetEquals(stored))
+                .Select(r => new { Run = r, Names = r.ExpectedFiles.Select(f => f.FileName).ToList() })
+                .SingleOrDefaultAsync(ct);
+            if (stored is not null && !run.Expected.SetEquals(stored.Names))
             {
                 throw new InvalidDataException($"Stored run manifest differs for {run.ReferenceTime:O}.");
             }
 
-            var outcomes = await (from f in db.IngestedFiles
-                                  join r in db.ModelRuns on f.RunId equals r.Id
-                                  where r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id
-                                      && r.ReferenceTime == run.ReferenceTime && (f.Status == FileOutcome.Ok || f.Status == FileOutcome.Superseded)
-                                  select new { f.FileName, f.SourceSha256 }).ToDictionaryAsync(f => f.FileName, ct);
-            foreach (var file in run.Files)
+            Dictionary<string, string?> outcomes = stored is null ? [] : await db.IngestedFiles
+                .Where(f => f.RunId == stored.Run.Id && (f.Status == FileOutcome.Ok || f.Status == FileOutcome.Superseded))
+                .ToDictionaryAsync(f => f.FileName, f => f.SourceSha256, ct);
+            var files = new List<ValidatedFile>();
+            foreach (var item in input.Files)
             {
-                var revision = plan.Revisions[file.Path];
-                revision.Stamp.Check(file.Path);
-                if (!outcomes.TryGetValue(Path.GetFileName(file.Path), out var previous)
-                    || revision.ShouldWrite(previous.SourceSha256, scope.Correct, file.Path))
+                var path = item.File.Path;
+                item.Revision.Stamp.Check(path);
+                if (!outcomes.TryGetValue(Path.GetFileName(path), out var digest)
+                    || item.Revision.ShouldWrite(digest, scope.Correct, path))
                 {
-                    files.Add(new PendingFile(file, revision, scope.Correct));
+                    files.Add(item);
                 }
             }
+
+            pending.Add(new(input, stored?.Run, files));
         }
 
         return pending;
@@ -131,16 +133,17 @@ internal sealed partial class Ingester(
     }
 
     private async Task IngestRunAsync(
-        WeatherDbContext db, CoverageLayout layout, RunPlan runPlan, List<PendingFile> pending,
+        WeatherDbContext db, CoverageLayout layout, PendingRun work,
         Dictionary<string, short> parameters, IngestSummary summary, CancellationToken ct)
     {
+        var pending = work.Files;
         var wall = Stopwatch.StartNew();
         var (coverage, range) = (layout.Coverage, layout.Range);
         LogRunStart(summary.Run, coverage.Name, range.Rows, range.Cols, layout.TilesPerField, summary.Files, summary.SourceBytes / 1e9);
         summary.SkippedFiles = summary.Files - pending.Count;
         try
         {
-            var run = await StartRunAsync(db, layout, runPlan, pending.Count > 0, ct);
+            var run = await StartRunAsync(db, layout, work, ct);
             try
             {
                 await ProcessPendingAsync(run, layout, pending, parameters, summary, ct);
@@ -166,13 +169,13 @@ internal sealed partial class Ingester(
         }
     }
 
-    private static async Task<ModelRun> StartRunAsync(WeatherDbContext db, CoverageLayout layout, RunPlan runPlan,
-        bool hasPending, CancellationToken ct)
+    private static async Task<ModelRun> StartRunAsync(WeatherDbContext db, CoverageLayout layout, PendingRun work,
+        CancellationToken ct)
     {
+        var runPlan = work.Input.Plan;
         var referenceTime = runPlan.ReferenceTime;
         var (dataset, coverage) = (layout.Dataset, layout.Coverage);
-        var run = await db.ModelRuns.SingleOrDefaultAsync(
-            r => r.DatasetId == dataset.Id && r.ReferenceTime == referenceTime && r.CoverageId == coverage.Id, ct);
+        var run = work.Existing;
         var maxLead = runPlan.Files.Max(f => f.LeadHours);
         if (run is null)
         {
@@ -190,7 +193,7 @@ internal sealed partial class Ingester(
         }
         else
         {
-            if (hasPending && run.Status != RunStatus.Complete)
+            if (work.Files.Count > 0 && run.Status != RunStatus.Complete)
             {
                 run.Status = RunStatus.Loading;
             }
@@ -224,7 +227,7 @@ internal sealed partial class Ingester(
         }
     }
 
-    private async Task ProcessPendingAsync(ModelRun run, CoverageLayout layout, List<PendingFile> pending,
+    private async Task ProcessPendingAsync(ModelRun run, CoverageLayout layout, List<ValidatedFile> pending,
         Dictionary<string, short> parameters, IngestSummary summary, CancellationToken ct)
     {
         // Ensure a daily partition exists for every UTC day of valid_time touched by pending dynamic files
@@ -256,7 +259,7 @@ internal sealed partial class Ingester(
             // A worker has recorded the database error. Finalise from durable outcomes.
         }
 
-        async ValueTask ProcessAsync(PendingFile item, CancellationToken token)
+        async ValueTask ProcessAsync(ValidatedFile item, CancellationToken token)
         {
             var file = item.File;
             var dbTime = new Stopwatch();
@@ -330,8 +333,9 @@ internal sealed partial class Ingester(
     private async Task<Dictionary<string, short>> RegisterParametersAsync(
         WeatherDbContext db, short datasetId, InputPlan plan, CancellationToken ct)
     {
-        var definitions = DatasetDefinition.Current.Parameters;
-        var codes = plan.Runs.SelectMany(r => r.Files).Select(f => f.ParameterCode).Distinct().ToArray();
+        var definitions = plan.Runs.SelectMany(r => r.Files).DistinctBy(f => f.File.ParameterCode)
+            .ToDictionary(f => f.File.ParameterCode, f => f.Definition);
+        var codes = definitions.Keys;
         var known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
         var missing = codes.Where(code => !known.ContainsKey(code)).Select(code => (code, definitions[code])).ToList();
         if (missing.Count > 0)
