@@ -55,7 +55,7 @@ internal sealed record SourceRevision(FileStamp Stamp, string Sha256)
     }
 }
 
-internal sealed record ValidatedFile(MetOfficeFileName File, FieldDefinition Definition, SourceRevision Revision, bool Correct);
+internal sealed record ValidatedFile(MetOfficeFileName File, FieldDefinition Definition, SourceRevision Revision, FieldInfo Info, bool Correct);
 internal sealed record ValidatedRun(RunPlan Plan, ImmutableArray<ValidatedFile> Files)
 {
     public long SourceBytes => Files.Sum(f => f.Revision.Stamp.Length);
@@ -205,6 +205,7 @@ internal static class InputPlanner
     {
         var runs = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
         var files = runs.SelectMany(r => r.Files).ToArray();
+        var fields = new ConcurrentDictionary<string, ObservedField>();
         var stamps = new FileStamp[files.Length];
         var validated = new ValidatedFile[files.Length];
         var issues = new ConcurrentBag<InputIssue>();
@@ -212,6 +213,7 @@ internal static class InputPlanner
         var timer = Stopwatch.StartNew();
         await InspectFilesAsync(ValidateMetadataAsync);
         var metadata = timer.Elapsed;
+        var definitions = fields.ToImmutableDictionary(p => p.Key, p => p.Value.Info);
         timer.Restart();
         await InspectFilesAsync(CalculateDigestAsync);
         var digest = timer.Elapsed;
@@ -229,7 +231,12 @@ internal static class InputPlanner
 
             stamp.Check(file.Path);
             using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.RandomAccess);
-            NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
+            var observed = NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
+            if (!fields.GetOrAdd(file.ParameterCode, observed).Matches(observed))
+            {
+                throw new InvalidDataException($"Inconsistent metadata for {file.ParameterCode}.");
+            }
+
             stamp.Check(file.Path);
             stamps[index] = stamp;
         }
@@ -243,7 +250,7 @@ internal static class InputPlanner
                 256 * 1024, FileOptions.SequentialScan);
             var hash = await SHA256.HashDataAsync(stream, token);
             stamp.Check(file.Path);
-            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)), scope.Correct);
+            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)), definitions[file.ParameterCode], scope.Correct);
         }
 
         async Task InspectFilesAsync(Func<int, CancellationToken, ValueTask> inspect)

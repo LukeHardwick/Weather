@@ -77,15 +77,27 @@ public sealed class InputContractTests
     }
 
     [Fact]
-    public void WrongGridUnitsAndReversedPressureLevelsAreRejected()
+    public void RejectsInvalidStructureAndDetectsDescriptiveDrift()
     {
-        var d = Definition.Parameters[Temperature];
-        var info = new FieldInfo(d.VariableName, d.StandardName, d.LongName, d.Units, d.CellMethods,
-            LevelType.Pressure, [.. d.Levels], 1920, 2560);
-        NetCdfContract.ValidateField(info, d);
-        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Nx = 2559 }, d));
-        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Units = "C" }, d));
-        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Levels = [.. d.Levels.Reverse()] }, d));
+        var info = new FieldInfo("temperature", "air_temperature", null, "K", null,
+            LevelType.Pressure, [100000, 85000], 1920, 2560);
+        NetCdfContract.ValidateField(info);
+        var observed = new ObservedField(info, null, false, false);
+        Assert.True(observed.Matches(observed with { Info = info with { Levels = [.. info.Levels] } }));
+        Assert.False(observed.Matches(observed with { Info = info with { Units = "C" } }));
+        Assert.False(observed.Matches(observed with { ScalarHeight = 1.5f }));
+        Assert.False(observed.Matches(observed with { FillNaN = true }));
+        var registered = new Weather.Data.Parameter
+        {
+            Code = Temperature, VariableName = "temperature", StandardName = "air_temperature",
+            Units = "K", LevelType = "pressure", Levels = [100000, 85000]
+        };
+        Assert.True(registered.Matches(info));
+        Assert.False(registered.Matches(info with { Units = "C" }));
+        Assert.False(registered.Matches(info with { Levels = [100000, 80000] }));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Nx = 2559 }));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Units = "" }));
+        Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateField(info with { Levels = [85000, 100000] }));
         Assert.Throws<InvalidDataException>(() => NetCdfContract.ValidateAxis([1f, 0f], 2, i => i, "latitude"));
     }
 

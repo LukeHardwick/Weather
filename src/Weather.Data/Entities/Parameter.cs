@@ -1,3 +1,5 @@
+using Weather.Core;
+
 namespace Weather.Data;
 
 public sealed class Parameter
@@ -13,4 +15,8 @@ public sealed class Parameter
     /// <summary>single, pressure or height.</summary>
     public required string LevelType { get; set; }
     public float[] Levels { get; set; } = [];
+
+    public bool Matches(FieldInfo info) => VariableName == info.VariableName &&
+        StandardName == (info.StandardName ?? info.LongName) && Units == info.Units && CellMethods == info.CellMethods &&
+        LevelType == info.LevelType.ToDbName() && Levels.SequenceEqual(info.Levels);
 }

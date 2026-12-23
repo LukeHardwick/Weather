@@ -36,7 +36,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         }
 
         var allOk = true;
-        foreach (var (f, field, revision, _) in files)
+        foreach (var (f, field, revision, info, _) in files)
         {
             var name = Path.GetFileName(f.Path);
             if (!runs.TryGetValue(f.ReferenceTime, out var run) || (run.Status != RunStatus.Complete && !(subset && run.Status == RunStatus.Partial)))
@@ -69,7 +69,8 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                     a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id, ct)
                 : await db.FieldAvailability.AsNoTracking().SingleOrDefaultAsync(a =>
                     a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id && a.ValidTime == f.ValidTime, ct);
-            if (published is null || !ValidPublication(published, f, field, revision, layout, p))
+            if (published is null || !p.Matches(info) ||
+                !ValidPublication(published, f, field, revision, layout, info.LevelCount))
             {
                 LogRunNotLoaded(name, layout.Coverage.Name, "missing or inconsistent field availability");
                 allOk = false;
@@ -90,10 +91,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     }
 
     private static bool ValidPublication(PublishedField published, MetOfficeFileName file, FieldDefinition field,
-        SourceRevision revision, CoverageLayout layout, Parameter parameter)
+        SourceRevision revision, CoverageLayout layout, int levels)
     {
-        if (published.TileCount != layout.TilesPerField || published.LevelCount != field.LevelCount ||
-            !parameter.Levels.SequenceEqual(field.Levels))
+        if (published.TileCount != layout.TilesPerField || published.LevelCount != levels)
         {
             return false;
         }

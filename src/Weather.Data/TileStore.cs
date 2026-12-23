@@ -108,7 +108,7 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
     /// <summary>Batches parameter registrations into a single round-trip with ON CONFLICT DO NOTHING.</summary>
     public async Task InsertParametersIfMissingAsync(
         short datasetId,
-        IReadOnlyList<(string Code, FieldDefinition Definition)> parameters,
+        IReadOnlyList<(string Code, FieldInfo Definition)> parameters,
         CancellationToken ct = default)
     {
         if (parameters.Count == 0)
@@ -126,8 +126,8 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
             cmd.Parameters.AddWithValue((object?)(info.StandardName ?? info.LongName) ?? DBNull.Value);
             cmd.Parameters.AddWithValue(info.Units);
             cmd.Parameters.AddWithValue((object?)info.CellMethods ?? DBNull.Value);
-            cmd.Parameters.AddWithValue(info.LevelType);
-            cmd.Parameters.AddWithValue(info.Levels.ToArray());
+            cmd.Parameters.AddWithValue(info.LevelType.ToDbName());
+            cmd.Parameters.AddWithValue(info.Levels);
             batch.BatchCommands.Add(cmd);
         }
 

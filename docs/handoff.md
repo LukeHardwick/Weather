@@ -14,7 +14,7 @@ Inspected NetCDF headers from 2 December 2026. The 00Z directory contains 1,259 
 
 - Each filename is `{valid UTC}-PT{lead hours:0000}H00M-{code}.nc` under the reference UTC directory. Both timestamps use `yyyyMMddTHHmmZ`. Each reference hour 00, 06, 12 and 18 contributes 50 dynamic fields hourly for leads 1–6. UV downward flux and three-hour maximum 10 m gust add two at leads 3 and 6. Terrain appears at lead 0. See the [time model](time-and-lead-window.md).
 - All 1,220 reference and valid times matched filename-derived Unix seconds. Forecast periods matched lead seconds. Both time and period bounds were absent on 996 files. They ended at the stated valid time and lead on 216 one-hour and eight three-hour intervals.
-- All main variables are float32 with trailing dimensions 1,920 × 2,560. The manifest records exact shapes, names, units, cell methods, scalar coordinates and ordered vertical arrays. Only cloud amount below 1,000 ft declared a NaN fill value. The CLI validates these against the embedded manifest and checks the latitude and longitude centres against the Core grid.
+- All main variables are float32 with trailing dimensions 1,920 × 2,560. The original fixture recorded exact shapes, names, units, cell methods, scalar coordinates and ordered vertical arrays. Only cloud amount below 1,000 ft declared a NaN fill value. The CLI checks consistency within each selection, compares registered fields with PostgreSQL and validates the latitude and longitude centres against the Core grid.
 - The 24 hours cover 01Z through the following midnight. Identify parameters by dataset and code. Database IDs can vary with arrival order. Keep the whole-tile fallback and verify stored +0 against either sign of source zero.
 
 ## Phase 1 verification
@@ -33,7 +33,7 @@ A clean source build and publish passed. All 48 tests passed, including eight on
 
 ## Phase 3 implementation
 
-The [production schema](../README.md#schema-and-publication) publishes one field per transaction. The coverage lock protects winner selection. COPY, availability and the successful outcome commit together. Superseded inputs only update processing outcomes. A run and its 305 expected filenames are created together. A retry checks the stored set against the embedded definition before writes. The verifier reads a repeatable snapshot per field across all bands.
+The [production schema](../README.md#schema-and-publication) publishes one field per transaction. The coverage lock protects winner selection. COPY, availability and the successful outcome commit together. Superseded inputs only update processing outcomes. A run and its 305 expected filenames are created together. A retry checks the stored set against the schedule before writes. The verifier reads a repeatable snapshot per field across all bands.
 
 Release build and publish passed. All 52 tests passed including 12 against disposable PostgreSQL 17.12. EF reported no pending model changes. A blank database applied `20261221132455_InitialProduction` once and a second update applied nothing. The CLI refused a blank database and an isolated recreation of the six-migration spike with exit 4. Spike dumps matched before and after ignoring random dump delimiters. Tests cover unknown history, seed rows, key order, dataset ownership, concurrent partition creation, LZ4, invalid payloads and rollback on invalid publication metadata.
 
@@ -53,7 +53,7 @@ See the [source size comparison](source-size.md) for the pre-refactor baselines.
 
 ## Phase 4.5 implementation
 
-Follow [one forecast](architecture.md) for the code path and change locations. FieldDefinition owns static classification, level count and supported leads. Register missing parameters directly from the validated manifest. Keep `RunStatus`, `FileOutcome` and `ExitCode` aligned with persisted strings and CLI behaviour. An attempted correction can fail while the durable run remains complete.
+Follow [one forecast](architecture.md) for the code path and change locations. FieldDefinition owns static classification and supported leads. FieldInfo supplies observed levels. Register missing parameters directly from the validated NetCDF headers. Keep `RunStatus`, `FileOutcome` and `ExitCode` aligned with persisted strings and CLI behaviour. An attempted correction can fail while the durable run remains complete.
 
 Ingester checks all revisions under the coverage lock before starting runs. Each pending file carries a validated revision. Small forecasts decode before the writer limit. Terrain and streamed World fields decode on demand inside the field transaction. `StreamBatchesAsync` must support a fresh iteration on retry. TileStore checks the same owner rule after a lost commit acknowledgement and before a new write.
 
@@ -78,10 +78,6 @@ Each trial used the same 31,422,783,726 source bytes and produced 97,360 tiles, 
 ### World buffer lifetime
 
 The [single-field trials](operational-day/phase4.5-world.csv) used fresh schemas and the real 06Z T+1 pressure temperature file. Returning the pooled input slab before awaiting the band write raised median peak RSS from 369.08 to 509.00 MiB. Keep both the slab and encoded batch alive through the awaited COPY so the continuation can reuse the buffers. Three final trials had a median of 369.16 MiB and 4.07 s against 369.08 MiB and 4.20 s for Phase 4. All nine runs wrote 4,800 tiles with identical payload sizes. One final run was verified bit-for-bit. These results cover one field, leaving full World capacity planning open.
-
-### Optional .NET follow-ups
-
-An isolated .NET 10 check loaded the real manifest using a copy of `JsonSerializerOptions.Strict` with camel-case names and case-insensitive matching (the missing-value entry uses `Name`). This rejected unknown and duplicate properties accepted by the current Web deserializer. The product still uses Web options. If adopting strict mode, add permanent negative tests and keep the existing dataset version and grid checks. The planned explicit UTC cutoff needs no clock abstraction. Consider `TimeProvider` if the CLI starts calculating a cutoff from the current time.
 
 ### Next work
 

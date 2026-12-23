@@ -39,7 +39,7 @@ internal sealed partial class Ingester(
 
         foreach (var work in pending)
         {
-            var levels = work.Input.Files.Max(f => f.Definition.LevelCount);
+            var levels = work.Input.Files.Max(f => f.Info.LevelCount);
             var budget = WorkerBudget.For(layout, levels, _options.EffectiveConcurrency, writerLimit);
             var summary = new IngestSummary(work.Input.Plan, work.Input.SourceBytes, budget.Decoders, budget.Writers);
             Summaries.Add(summary);
@@ -334,7 +334,7 @@ internal sealed partial class Ingester(
         WeatherDbContext db, short datasetId, InputPlan plan, CancellationToken ct)
     {
         var definitions = plan.Runs.SelectMany(r => r.Files).DistinctBy(f => f.File.ParameterCode)
-            .ToDictionary(f => f.File.ParameterCode, f => f.Definition);
+            .ToDictionary(f => f.File.ParameterCode, f => f.Info);
         var codes = definitions.Keys;
         var known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
         var missing = codes.Where(code => !known.ContainsKey(code)).Select(code => (code, definitions[code])).ToList();
@@ -348,8 +348,7 @@ internal sealed partial class Ingester(
         {
             var p = known[code];
             var d = definitions[code];
-            if (p.VariableName != d.VariableName || p.StandardName != (d.StandardName ?? d.LongName) ||
-                p.Units != d.Units || p.CellMethods != d.CellMethods || p.LevelType != d.LevelType || !p.Levels.SequenceEqual(d.Levels))
+            if (!p.Matches(d))
             {
                 throw new InvalidDataException($"Stored metadata differs for {code}.");
             }

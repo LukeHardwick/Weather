@@ -10,10 +10,10 @@ internal sealed class FileProcessor(TileStore store)
         ValidatedFile item, ModelRun run, CoverageLayout layout, short parameterId,
         SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken scheduling, CancellationToken ct)
     {
-        var (file, field, revision, correct) = item;
+        var (file, field, revision, info, correct) = item;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
             layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds, correct);
-        var bands = layout.Scheme.SplitBands(layout.Range, field.LevelCount);
+        var bands = layout.Scheme.SplitBands(layout.Range, info.LevelCount);
         var read = new Stopwatch();
         var encode = new Stopwatch();
         revision.Stamp.Check(file.Path);
