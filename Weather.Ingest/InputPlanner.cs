@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -8,7 +9,7 @@ namespace Weather.Ingest;
 
 internal sealed record InputScope(bool Subset = false, DateOnly? Day = null, bool Correct = false);
 internal sealed record RunPlan(string Dataset, string Coverage, DateTime ReferenceTime,
-    ImmutableHashSet<string> Expected, ImmutableArray<MetOfficeFileName> Files, int Discovered = 0);
+    FrozenSet<string> Expected, ImmutableArray<MetOfficeFileName> Files, int Discovered = 0);
 internal sealed record InputIssue(string Kind, string Detail);
 internal sealed class InputException(IEnumerable<InputIssue> issues) : Exception("Input rejected")
 {
@@ -228,7 +229,6 @@ internal static class InputPlanner
         var timer = Stopwatch.StartNew();
         await InspectFilesAsync(ValidateMetadataAsync);
         var metadataTime = timer.Elapsed;
-        var infoByCode = observedFields.ToImmutableDictionary(entry => entry.Key, entry => entry.Value.Info);
         timer.Restart();
         await InspectFilesAsync(CalculateDigestAsync);
         var digestTime = timer.Elapsed;
@@ -266,7 +266,8 @@ internal static class InputPlanner
                 256 * 1024, FileOptions.SequentialScan);
             var hash = await SHA256.HashDataAsync(stream, token);
             stamp.Check(file.Path);
-            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)), infoByCode[file.ParameterCode], scope.Correct);
+            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)),
+                observedFields[file.ParameterCode].Info, scope.Correct);
         }
 
         async Task InspectFilesAsync(Func<int, CancellationToken, ValueTask> inspect)
