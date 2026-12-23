@@ -17,7 +17,7 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
     public int SupersededFiles { get; private set; }
     public int FailedFiles { get; private set; }
     public int UnfinishedFiles => Files - SkippedFiles - WrittenFiles - SupersededFiles - FailedFiles;
-    public int Retries { get; private set; }
+    public List<string> UncertainCommits { get; } = [];
     public long SourceBytes { get; } = sourceBytes;
     public long TileBytes { get; private set; }
     public int Tiles { get; private set; }
@@ -34,18 +34,26 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
     public string Status { get; set; } = "unknown";
     public string? Error { get; set; }
 
-    internal System.Collections.Concurrent.ConcurrentDictionary<string, byte> Partitions { get; } = new(StringComparer.Ordinal);
+    internal HashSet<DateOnly> Partitions { get; } = [];
 
     private readonly Lock _gate = new();
 
-    public int Record(FileMetric metric)
+    public int Record(FileMetric metric, DateOnly? dynamicDay = null)
     {
         lock (_gate)
         {
             var result = metric.Result;
-            if (result.Written)
+            if (result.Skipped)
+            {
+                SkippedFiles++;
+            }
+            else if (result.Written)
             {
                 WrittenFiles++;
+                if (dynamicDay is { } day)
+                {
+                    Partitions.Add(day);
+                }
             }
             else
             {
@@ -58,8 +66,16 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
             TileBytes += result.Bytes;
             Tiles += result.Tiles;
             FallbackTiles += result.FallbackTiles;
-            Retries += result.Retries;
             return WrittenFiles + SupersededFiles;
+        }
+    }
+
+    public void Uncertain(string file)
+    {
+        lock (_gate)
+        {
+            UncertainCommits.Add(file);
+            Error = "database";
         }
     }
 
@@ -79,14 +95,14 @@ internal readonly record struct WorkerBudget(int Decoders, int Writers)
 {
     public static WorkerBudget For(CoverageLayout layout, int levels, int requested, int writerLimit)
     {
-        return ForBand(layout.Scheme.SplitBands(layout.Range, levels)[0], levels, requested, writerLimit);
+        return ForBand(TileScheme.SplitBands(layout.Range, levels)[0], levels, requested, writerLimit);
     }
 
     internal static WorkerBudget ForBand(CellRange band, int levels, int requested, int writerLimit)
     {
         // Budget live pixel buffers, including ArrayPool rounding and an all-raw fallback.
         var bytes = (long)band.Rows * band.Cols * levels * sizeof(float);
-        var packed = bytes / 4096 * TileCodec.BlockBytes;
+        var packed = bytes / (TileScheme.Cells * sizeof(float)) * TileCodec.BlockBytes;
         var workers = Math.Max(1, (int)((512L << 20) / (3 * bytes + 2 * packed)));
         var decoders = Math.Min(workers, requested);
         return new(decoders, Math.Min(decoders, writerLimit));

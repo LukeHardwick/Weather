@@ -145,14 +145,13 @@ public class IngestPlanningTests
     [Fact]
     public void SplitBands_KeepsSmallCoveragesSingleBand_AndSplitsWorldPressureInto128RowBands()
     {
-        var scheme = TileScheme.Default; // 32x32
         var missionLand = new CellRange(1120, 1439, 800, 1055); // 320x256
         var world = new CellRange(0, 1919, 0, 2559); // 1920x2560
 
-        Assert.Single(scheme.SplitBands(missionLand, levelCount: 37));
-        Assert.Single(scheme.SplitBands(world, levelCount: 1));
+        Assert.Single(TileScheme.SplitBands(missionLand, levelCount: 37));
+        Assert.Single(TileScheme.SplitBands(world, levelCount: 1));
 
-        var worldPressure = scheme.SplitBands(world, levelCount: 37);
+        var worldPressure = TileScheme.SplitBands(world, levelCount: 37);
         Assert.Equal(15, worldPressure.Count); // 1920 / 128 = 15 exact bands
         Assert.All(worldPressure, b =>
         {
@@ -171,7 +170,7 @@ public class IngestPlanningTests
     public void WorkerBudgetBoundsWorldBandsAndReservesTheCoverageConnection()
     {
         var world = new CellRange(0, 1919, 0, 2559);
-        var band = TileScheme.Default.SplitBands(world, 20)[0];
+        var band = TileScheme.SplitBands(world, 20)[0];
         var budget = WorkerBudget.ForBand(band, 20, 256, 4);
         Assert.InRange(budget.Decoders, 1, 3);
         Assert.Equal(budget.Decoders, budget.Writers);
@@ -186,15 +185,20 @@ public class IngestPlanningTests
         var names = DatasetDefinition.Current.Expected(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc));
         var plan = Assert.Single(InputPlanner.Plan(names, new(), new()));
         var summary = new IngestSummary(plan, 42, 2, 2) { SkippedFiles = 301 };
-        summary.Record(new FileMetric(1, 2, 3, new TileWriteResult(true, 80, 123, 2, 1)));
-        summary.Record(default);
+        var day = new DateOnly(2026, 12, 2);
+        summary.Record(new FileMetric(1, 2, 3, new TileWriteResult(true, 80, 123, 2)), day);
+        summary.Record(default, day.AddDays(1));
+        Assert.Equal(day, Assert.Single(summary.Partitions));
         summary.Fail(database: true);
         Assert.Equal(305, summary.DiscoveredFiles);
         Assert.Equal(1, summary.WrittenFiles);
         Assert.Equal(1, summary.SupersededFiles);
         Assert.Equal(1, summary.FailedFiles);
         Assert.Equal(1, summary.UnfinishedFiles);
-        Assert.Equal(1, summary.Retries);
+        summary.Uncertain("unknown.nc");
+        Assert.Equal("unknown.nc", Assert.Single(summary.UncertainCommits));
+        Assert.Equal(1, summary.UnfinishedFiles);
+        Assert.Equal(1, summary.FailedFiles);
         Assert.Equal(78, summary.PackedTiles);
         Assert.Equal(2, summary.FallbackTiles);
     }

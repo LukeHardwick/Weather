@@ -11,7 +11,7 @@ Each run supplies T+1 through T+6. Four runs at 00Z, 06Z, 12Z and 18Z therefore 
 ```mermaid
 flowchart TD
     A[Local NetCDF files] --> P[InputPlanner]
-    M[Embedded manifest] --> P
+    M[C# schedule] --> P
     P -->|validated plan| I[Ingester]
     I -->|pending files| F[FileProcessor]
     F --> R[NetCdfFieldReader]
@@ -24,7 +24,7 @@ flowchart TD
 ```
 
 1. **Inspect the delivery.** The filename identifies the parameter, lead and valid time. The planner derives reference time and checks the expected filenames, NetCDF metadata and file stability. It hashes every selected file, including on replay. Deliver completed files atomically. The offline `audit-input` command stops here.
-2. **Decide what to write.** A transaction-scoped advisory lock on a dedicated connection serialises ingests for the dataset and coverage. Reconcile interrupted runs, then check all selected revisions before starting new runs. Skip matching successful or superseded files. A changed digest needs explicit `--correct`. Register missing parameters from the validated manifest. Resolve parameter IDs by dataset and code because arrival order can change IDs.
+2. **Decide what to write.** A transaction-scoped advisory lock on a dedicated connection serialises ingests for the dataset and coverage. Reconcile interrupted runs, then check all selected revisions before starting new runs. Skip matching successful or superseded files. A changed digest needs explicit `--correct`. Register missing parameters from the validated NetCDF headers. Resolve parameter IDs by dataset and code because arrival order can change IDs.
 3. **Prepare each field.** One file contains one field, including every vertical level. Small forecasts decode before acquiring a writer slot. Large World fields stream one horizontal band at a time to bound memory. Terrain waits for an ownership check before decoding. Await each batch write before disposing the input slab and encoded batch. Returning the slab early [increased World memory usage](handoff.md#world-buffer-lifetime).
 4. **Publish atomically.** Under a field lock, check the owner, replace prior tiles if needed, COPY all bands, publish availability and record the file outcome. Commit these together. A newer forecast wins for the same coverage, parameter and valid time. Terrain has no valid-time key and keeps its first owner. Either owner can correct its own revision. A losing input records only a superseded outcome.
 5. **Reconcile the run.** Each run has 305 expected filenames, even for subset loads. A failed durable outcome makes a run failed. Otherwise, successful and superseded outcomes must cover every expected key to complete it. Extra backfill keys cannot fill gaps. Maintenance happens after publication.
@@ -39,7 +39,7 @@ Each 32 × 32 tile contains all levels so a single row supplies a vertical profi
 
 ## If a worker stops
 
-Replay the same immutable input. A field transaction either commits in full or rolls back. A lost commit acknowledgement requires a check under the field lock before repeating the transaction. A retry must be able to produce all bands again. The next coverage writer reconciles interrupted runs from durable outcomes. See [recovery and exit codes](../README.md#recovery-and-exit-codes).
+Replay the same immutable input. A field transaction either commits in full or rolls back. A lost commit acknowledgement requires a check under the field lock before repeating the transaction. A database error ends scheduling and exits 5. The caller replays the same immutable files. An uncertain commit remains unfinished in the report until that replay checks the durable digest. The next coverage writer reconciles interrupted runs from durable outcomes. See [recovery and exit codes](../README.md#recovery-and-exit-codes).
 
 ## Where to change behaviour
 
@@ -47,7 +47,7 @@ Source files live under `src/Weather.Core`, `src/Weather.Data` and `src/Weather.
 
 | Change | Start here | Check |
 |---|---|---|
-| Parameter schedule or metadata | [Manifest](global-deterministic-10km.v1.json), `DatasetDefinition.cs` | `InputContractTests.cs` and stored manifest compatibility |
+| Parameter schedule or metadata | [Manifest](../src/Weather.Ingest/DatasetDefinition.cs), `DatasetDefinition.cs` | `InputContractTests.cs` and stored manifest compatibility |
 | Subset leads or static fields | `NetCdfContract.cs`, `InputPlanner.cs` | `IngestPlanningTests.cs` |
 | Coverage or tile dimensions | `CoverageConfiguration.cs`, `TileScheme.cs` | Review migration constraints and packed layout before changing dimensions |
 | Encoding | `TileBuilder.cs`, `TileCodec.cs` | `TileCodecTests.cs` and real source verification |

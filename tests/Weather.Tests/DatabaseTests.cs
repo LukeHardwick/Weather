@@ -35,6 +35,21 @@ public sealed class PartitionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task LayoutRejectsStoredGeometryDrift()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DbContextOptionsBuilder<WeatherDbContext>();
+        WeatherDbContext.Configure(options, _dataSource!);
+        await using var db = new WeatherDbContext(options.Options);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TEMP TABLE grid ON COMMIT DROP AS SELECT * FROM grid;
+            UPDATE grid SET origin_latitude = 1
+            """, ct);
+        await Assert.ThrowsAsync<InvalidDataException>(() => CoverageLayout.LoadAsync(db, "MissionLand", ct));
+    }
+
+    [Fact]
     public async Task SchemaGuardRequiresExactlyTheDeployedMigrations()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -156,15 +171,15 @@ public sealed class PartitionTests : IAsyncLifetime
     public async Task TileCopyWriter_BatchOverload_RoundTripsPooledMultiSlabTiles()
     {
         var ct = TestContext.Current.CancellationToken;
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 5); // 2 rows x 6 cols -> 3 tiles (16 bytes each)
-        float[] fieldA = [1.25f, float.NaN, float.PositiveInfinity, float.NegativeInfinity, -0f, 42.5f, 7f, 8f, 9f, 10f, 11f, 12f];
-        float[] fieldB = [-10f, -20f, -30f, -40f, -50f, -60f, -70f, -80f, -90f, -100f, -110f, -120f];
+        var range = new CellRange(0, 31, 0, 95);
+        var fieldA = new float[3072];
+        fieldA[0] = float.NaN;
+        var fieldB = Enumerable.Range(0, 3072).Select(i => (float)i).ToArray();
 
         using var slabA = TestSlabs.Make(range, fieldA);
         using var slabB = TestSlabs.Make(range, fieldB);
-        using var batchA = TileBuilder.Build(scheme, range, slabA);
-        using var batchB = TileBuilder.Build(scheme, range, slabB);
+        using var batchA = TileBuilder.Build(slabA);
+        using var batchB = TileBuilder.Build(slabB);
 
         var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var validTime = new DateTime(2099, 1, 1, 2, 0, 0, DateTimeKind.Utc);
@@ -174,8 +189,17 @@ public sealed class PartitionTests : IAsyncLifetime
             await create.ExecuteNonQueryAsync(ct);
         }
 
-        var writtenA = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", validTime, refTime, coverageId: 1, parameterId: 10, batchA, ct);
-        var writtenB = await TileCopyWriter.CopyAsync(conn, "tile_copy_test", validTime, refTime, coverageId: 1, parameterId: 11, batchB, ct);
+        async Task<ulong> CopyAsync(short parameter, TileBatch batch)
+        {
+            var target = new TileFileWrite(1, "fixture", 16, 1, parameter, refTime, TestDigest, validTime);
+            await using var importer = await conn.BeginBinaryImportAsync(
+                "COPY tile_copy_test (valid_time, reference_time, coverage_id, parameter_id, tile_y, tile_x, level_count, data) FROM STDIN (FORMAT BINARY)", ct);
+            await TileCopyWriter.WriteBatchAsync(importer, target, false, batch, ct);
+            return await importer.CompleteAsync(ct);
+        }
+
+        var writtenA = await CopyAsync(10, batchA);
+        var writtenB = await CopyAsync(11, batchB);
         Assert.Equal(6UL, writtenA + writtenB);
 
         await using var cmd = new NpgsqlCommand(
@@ -230,12 +254,11 @@ public sealed class PartitionTests : IAsyncLifetime
         var olderRunId = await InsertModelRunAsync(olderRef, ct);
         var newerRunId = await InsertModelRunAsync(newerRef, ct);
 
-        var scheme = TileScheme.Default;
         var range = new CellRange(0, 31, 0, 63);
         using var slab1 = TestSlabs.Make(range, new float[2048]);
-        using var batch1 = TileBuilder.Build(scheme, range, slab1);
+        using var batch1 = TileBuilder.Build(slab1);
         using var slab2 = TestSlabs.Make(range, MixedField());
-        using var batch2 = TileBuilder.Build(scheme, range, slab2);
+        using var batch2 = TileBuilder.Build(slab2);
 
         var first = await store.WriteDynamicFileAsync(
             new TileFileWrite(olderRunId, "older.nc", 16, CoverageId: 1, ParameterId: paramId, olderRef, TestDigest, validTime), batch1, ct);
@@ -248,8 +271,15 @@ public sealed class PartitionTests : IAsyncLifetime
         Assert.Equal(2, overwritten.Tiles);
         Assert.Equal(6152, overwritten.Bytes);
 
+        // A commit completed between preflight and the field lock. Do not rewrite the winning bytes.
+        var durable = new TileFileWrite(newerRunId, "newer.nc", 16, 1, paramId, newerRef, TestDigest, validTime);
+        var replay = await store.WriteDynamicFileAsync(durable, batch1, ct);
+        Assert.True(replay.Skipped);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            store.WriteDynamicFileAsync(durable with { SourceSha256 = new string('B', 64) }, batch1, ct));
+
         // A metadata constraint failure after COPY rolls the whole replacement back.
-        var invalid = new TileFileWrite(newerRunId, "newer.nc", 23, 1, paramId, newerRef, "bad", validTime);
+        var invalid = new TileFileWrite(newerRunId, "newer.nc", 23, 1, paramId, newerRef, "bad", validTime, Correct: true);
         var rejected = await Assert.ThrowsAsync<PostgresException>(() => store.WriteDynamicFileAsync(invalid, batch1, ct));
         Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
 
@@ -301,11 +331,11 @@ public sealed class PartitionTests : IAsyncLifetime
 
         var range = new CellRange(0, 31, 0, 63);
         using var slab = TestSlabs.Make(range, MixedField());
-        using var batch = TileBuilder.Build(TileScheme.Default, range, slab);
+        using var batch = TileBuilder.Build(slab);
 
         var first = await store.WriteStaticFileAsync(
             new TileFileWrite(run1Id, "orog-00z.nc", 16, CoverageId: 1, paramId, run1Ref, TestDigest),
-            (writeBatch, token) => writeBatch(batch, token),
+            _ => [batch],
             ct);
         Assert.True(first.Written);
         Assert.Equal(2, first.Tiles);
@@ -313,10 +343,10 @@ public sealed class PartitionTests : IAsyncLifetime
         var secondDecoded = false;
         var second = await store.WriteStaticFileAsync(
             new TileFileWrite(run2Id, "orog-06z.nc", 16, CoverageId: 1, paramId, run2Ref, TestDigest),
-            (_, _) =>
+            _ =>
             {
                 secondDecoded = true;
-                return Task.CompletedTask;
+                return [];
             },
             ct);
         Assert.False(second.Written);
@@ -409,7 +439,7 @@ public sealed class PartitionTests : IAsyncLifetime
             Assert.True(await reader.ReadAsync(ct));
             var payload = reader.GetFieldValue<byte[]>(0);
             Assert.Equal(bytes, payload.Length);
-            var value = new TileCodec(TileScheme.Default, 1, payload).ReadCell(0, 0);
+            var value = new TileCodec(1, payload).ReadCell(0, 0);
             Assert.Equal(BitConverter.SingleToInt32Bits(MixedField()[index]), BitConverter.SingleToInt32Bits(value));
         }
 

@@ -4,16 +4,9 @@ using PureHDF;
 
 namespace Weather.Core;
 
-public sealed record VerticalCoordinate(ImmutableArray<float> Values, string Unit);
-public sealed record MissingValue(string Name, string Value);
-
-public sealed record FieldDefinition(
-    ImmutableArray<int> LeadHours, int? IntervalSeconds, string VariableName, string? StandardName,
-    string? LongName, string Units, string? CellMethods, string LevelType, ImmutableArray<ulong> Dims,
-    VerticalCoordinate? Height, VerticalCoordinate? Pressure, ImmutableArray<MissingValue> Missing)
+public sealed record FieldDefinition(ImmutableArray<int> LeadHours, int? IntervalSeconds)
 {
     public bool IsStatic => LeadHours is [0];
-    public int LevelCount => Math.Max(1, Levels.Length);
 
     public bool SupportsLead(int hours, bool subset)
     {
@@ -30,14 +23,13 @@ public sealed record FieldDefinition(
         // Only instantaneous fields have analyses. Longer forecasts follow the manifest cadence.
         return hours == 0 ? IntervalSeconds is null : hours > 6 && hours % LeadHours[0] == 0;
     }
+}
 
-    public ImmutableArray<float> Levels => LevelType switch
-    {
-        "single" => [],
-        "pressure" => Pressure!.Values,
-        "height" => Height!.Values,
-        _ => throw new InvalidDataException($"Unsupported level type {LevelType}")
-    };
+public sealed record ObservedField(FieldInfo Info, float? ScalarHeight, bool FillNaN, bool MissingNaN)
+{
+    public bool Matches(ObservedField other) =>
+        ScalarHeight == other.ScalarHeight && FillNaN == other.FillNaN && MissingNaN == other.MissingNaN &&
+        Info.Levels.SequenceEqual(other.Info.Levels) && (Info with { Levels = other.Info.Levels }) == other.Info;
 }
 
 /// <summary>The NetCDF-4 profile observed in the versioned Met Office global fixture.</summary>
@@ -45,7 +37,7 @@ public static class NetCdfContract
 {
     private const string Epoch = "seconds since 1970-01-01 00:00:00";
 
-    public static void Validate(Stream stream, MetOfficeFileName key, FieldDefinition expected)
+    public static ObservedField Validate(Stream stream, MetOfficeFileName key, FieldDefinition expected)
     {
         // PureHDF can read metadata even if the last data chunks have not arrived.
         Span<byte> header = stackalloc byte[36];
@@ -56,31 +48,54 @@ public static class NetCdfContract
         stream.Position = 0;
         using var file = H5File.Open(stream, leaveOpen: true);
         var info = NetCdfFieldReader.ReadInfo(file);
-        ValidateField(info, expected);
+        ValidateField(info);
         var data = file.Dataset(info.VariableName);
-        Require(data.Space.Dimensions.SequenceEqual(expected.Dims), "dimensions");
+        var dims = data.Space.Dimensions;
+        Require(info.LevelType == LevelType.SingleLevel ? dims.Length == 2 :
+            dims.Length == 3 && dims[0] == (ulong)info.Levels.Length, "dimensions");
         RequireFloat(data);
         Require(Attr(data, "grid_mapping") == "latitude_longitude" &&
             Attr(file.Dataset("latitude_longitude"), "grid_mapping_name") == "latitude_longitude", "grid mapping");
-        Require(!data.AttributeExists("scale_factor") && !data.AttributeExists("add_offset"), "unsupported scaling");
-        foreach (var name in new[] { "_FillValue", "missing_value" })
+        bool Missing(string name)
         {
-            var marker = expected.Missing.SingleOrDefault(m => m.Name == name);
-            Require(data.AttributeExists(name) == (marker is not null), name);
-            if (marker is not null)
+            if (!data.AttributeExists(name))
             {
-                Require(marker.Value == "NaN" && float.IsNaN(data.Attribute(name).Read<float>()), name);
+                return false;
+            }
+
+            var attr = data.Attribute(name);
+            Require(attr.Type.Class == H5DataTypeClass.FloatingPoint && attr.Type.Size == 4 &&
+                attr.Read<float[]>() is [float.NaN], name);
+            return true;
+        }
+
+        Axis("latitude", "degrees_north", GlobalGrid.LatitudeCount, GlobalGrid.Lat);
+        Axis("longitude", "degrees_east", GlobalGrid.LongitudeCount, GlobalGrid.Lon);
+        float? scalarHeight = null;
+        var pressure = info.LevelType == LevelType.Pressure;
+        Require(file.LinkExists("pressure") == pressure, "pressure coordinate");
+        if (pressure || file.LinkExists("height"))
+        {
+            var axis = file.Dataset(pressure ? "pressure" : "height");
+            RequireFloat(axis);
+            Require(Attr(axis, "units") == (pressure ? "Pa" : "m"), "vertical units");
+            if (info.LevelType == LevelType.SingleLevel)
+            {
+                scalarHeight = axis.Read<float>();
+                Require(axis.Space.Dimensions.Length == 0 && float.IsFinite(scalarHeight.Value), "scalar height");
+            }
+            else
+            {
+                Require(axis.Space.Dimensions.SequenceEqual([dims[0]]) &&
+                    !(pressure && file.LinkExists("height")), "vertical axis");
             }
         }
 
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Axis("latitude", "degrees_north", grid.LatitudeCount, grid.Lat);
-        Axis("longitude", "degrees_east", grid.LongitudeCount, grid.Lon);
-        Vertical("pressure", expected.Pressure);
-        Vertical("height", expected.Height);
         Time("forecast_reference_time", new DateTimeOffset(key.ReferenceTime).ToUnixTimeSeconds(), null);
         Time("time", new DateTimeOffset(key.ValidTime).ToUnixTimeSeconds(), expected.IntervalSeconds);
         Time("forecast_period", key.LeadMinutes * 60L, expected.IntervalSeconds);
+
+        return new(info, scalarHeight, Missing("_FillValue"), Missing("missing_value"));
 
         void Axis(string name, string unit, int count, Func<int, double> centre)
         {
@@ -90,23 +105,10 @@ public static class NetCdfContract
             ValidateAxis(axis.Read<float[]>(), count, centre, name);
         }
 
-        void Vertical(string name, VerticalCoordinate? coordinate)
-        {
-            Require(file.LinkExists(name) == (coordinate is not null), name);
-            if (coordinate is null)
-            {
-                return;
-            }
-
-            var axis = file.Dataset(name);
-            RequireFloat(axis);
-            Require(Attr(axis, "units") == coordinate.Unit && axis.Read<float[]>().SequenceEqual(coordinate.Values)
-                && axis.Space.Dimensions.Length == (expected.LevelType == "single" ? 0 : 1), name);
-        }
-
         void Time(string name, long value, int? interval)
         {
             var axis = file.Dataset(name);
+            RequireUnscaled(axis);
             var period = name == "forecast_period";
             Require(Attr(axis, "units") == (period ? "seconds" : Epoch) &&
                 (period || Attr(axis, "calendar") == "standard"), $"{name} units/calendar");
@@ -117,6 +119,7 @@ public static class NetCdfContract
             if (interval is int duration)
             {
                 var pair = file.Dataset(bounds);
+                RequireUnscaled(pair);
                 Require(pair.Space.Dimensions.SequenceEqual([2UL]) &&
                     Seconds(pair, period).SequenceEqual([value - duration, value]), bounds);
             }
@@ -132,18 +135,29 @@ public static class NetCdfContract
     private static string? Attr(IH5Dataset d, string name) =>
         d.AttributeExists(name) ? d.Attribute(name).Read<string>() : null;
 
-    private static void RequireFloat(IH5Dataset d) =>
-        Require(d.Type.Class == H5DataTypeClass.FloatingPoint && d.Type.Size == 4, $"{d.Name} float32");
+    private static void RequireUnscaled(IH5Dataset d) =>
+        Require(!d.AttributeExists("scale_factor") && !d.AttributeExists("add_offset"), "unsupported scaling");
 
-    internal static void ValidateField(FieldInfo info, FieldDefinition expected)
+    private static void RequireFloat(IH5Dataset d)
     {
-        Require(info.VariableName == expected.VariableName && info.StandardName == expected.StandardName
-            && info.LongName == expected.LongName, "variable name");
-        Require(info.Units == expected.Units, "units");
-        Require(info.CellMethods == expected.CellMethods, "cell methods");
-        Require(info.LevelType.ToDbName() == expected.LevelType && info.Levels.SequenceEqual(expected.Levels), "ordered levels");
-        Require(info.Ny == GlobalGrid.MetOfficeGlobal10km.LatitudeCount &&
-            info.Nx == GlobalGrid.MetOfficeGlobal10km.LongitudeCount, "grid dimensions");
+        RequireUnscaled(d);
+        Require(d.Type.Class == H5DataTypeClass.FloatingPoint && d.Type.Size == 4, $"{d.Name} float32");
+    }
+
+    internal static void ValidateField(FieldInfo info)
+    {
+        Require(!string.IsNullOrWhiteSpace(info.VariableName) && !string.IsNullOrWhiteSpace(info.Units) &&
+            !string.IsNullOrWhiteSpace(info.StandardName ?? info.LongName), "descriptive metadata");
+        Require(info.Ny == GlobalGrid.LatitudeCount &&
+            info.Nx == GlobalGrid.LongitudeCount, "grid dimensions");
+        Require((info.LevelType == LevelType.SingleLevel) == (info.Levels.Length == 0), "level count");
+        for (var i = 0; i < info.Levels.Length; i++)
+        {
+            var value = info.Levels[i];
+            var pressure = info.LevelType == LevelType.Pressure;
+            Require(float.IsFinite(value) && (!pressure || value > 0) &&
+                (i == 0 || (pressure ? value < info.Levels[i - 1] : value > info.Levels[i - 1])), "ordered levels");
+        }
     }
 
     internal static void ValidateAxis(float[] values, int count, Func<int, double> centre, string name)

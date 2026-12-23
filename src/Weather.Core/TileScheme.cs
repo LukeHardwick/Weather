@@ -4,29 +4,31 @@ namespace Weather.Core;
 /// How a grid is cut into tiles. A tile holds TileHeight x TileWidth cells, every level of a parameter,
 /// for one forecast lead time.
 /// </summary>
-public sealed record TileScheme(int TileWidth, int TileHeight)
+public static class TileScheme
 {
-    public static readonly TileScheme Default = new(32, 32);
+    public const int TileWidth = 32;
+    public const int TileHeight = 32;
+    public const int Cells = TileWidth * TileHeight;
 
     /// <summary>
     /// Position of one value in a tile's values, which are ordered [level][y][x].
     /// Zero-based; PostgreSQL array subscripts are this plus one.
     /// </summary>
-    public int ValueIndex(int level, int y, int x) =>
+    public static int ValueIndex(int level, int y, int x) =>
         (level * TileHeight + y) * TileWidth + x;
 
     /// <summary>Maps a grid cell (row, col) to its tile coordinates and local (y, x) offset inside that tile.</summary>
-    public (short TileY, short TileX, int Y, int X) Locate(int row, int col) =>
+    public static (short TileY, short TileX, int Y, int X) Locate(int row, int col) =>
         ((short)(row / TileHeight), (short)(col / TileWidth), row % TileHeight, col % TileWidth);
 
     /// <summary>Inclusive tile index bounds covering a cell range.</summary>
-    public (int Y0, int Y1, int X0, int X1) TileRange(CellRange r) =>
+    public static (int Y0, int Y1, int X0, int X1) TileRange(CellRange r) =>
         (r.I0 / TileHeight, r.I1 / TileHeight, r.J0 / TileWidth, r.J1 / TileWidth);
 
     /// <summary>
     /// Copies the overlapping portion of one level of a tile (in [y][x] order) into a row-major area buffer.
     /// </summary>
-    public void CopyLevelIntoArea(int tileY, int tileX, ReadOnlySpan<float> levelValues, CellRange area, Span<float> destination)
+    public static void CopyLevelIntoArea(int tileY, int tileX, ReadOnlySpan<float> levelValues, CellRange area, Span<float> destination)
     {
         var i0 = tileY * TileHeight;
         var j0 = tileX * TileWidth;
@@ -48,22 +50,22 @@ public sealed record TileScheme(int TileWidth, int TileHeight)
     }
 
     /// <summary>Expands a cell range outward so it covers whole tiles.</summary>
-    public CellRange AlignToTiles(CellRange r, GlobalGrid grid) => new(
+    public static CellRange AlignToTiles(CellRange r) => new(
         r.I0 / TileHeight * TileHeight,
-        Math.Min(grid.LatitudeCount - 1, (r.I1 / TileHeight + 1) * TileHeight - 1),
+        Math.Min(GlobalGrid.LatitudeCount - 1, (r.I1 / TileHeight + 1) * TileHeight - 1),
         r.J0 / TileWidth * TileWidth,
-        Math.Min(grid.LongitudeCount - 1, (r.J1 / TileWidth + 1) * TileWidth - 1));
+        Math.Min(GlobalGrid.LongitudeCount - 1, (r.J1 / TileWidth + 1) * TileWidth - 1));
 
     /// <summary>
     /// Splits a coverage range into horizontal bands so no single slab/batch exceeds <paramref name="maxBandBytes"/>
     /// (default 64 MiB), aligned to 128-row Met Office HDF5 chunks when possible. Small coverages and single-level
     /// global fields fit in one band; multi-level global fields stream in 128-row bands so memory stays bounded.
     /// </summary>
-    public IReadOnlyList<CellRange> SplitBands(CellRange range, int levelCount, long maxBandBytes = 64L * 1024 * 1024)
+    public static IReadOnlyList<CellRange> SplitBands(CellRange range, int levelCount, long maxBandBytes = 64L * 1024 * 1024)
     {
         var bytesPerTileRow = (long)Math.Max(1, levelCount) * TileHeight * range.Cols * sizeof(float);
         var tileRowsPerBand = (int)Math.Max(1, maxBandBytes / bytesPerTileRow);
-        if (TileHeight <= 128 && tileRowsPerBand * TileHeight >= 128)
+        if (tileRowsPerBand * TileHeight >= 128)
         {
             var chunkTileRows = 128 / TileHeight;
             tileRowsPerBand = tileRowsPerBand / chunkTileRows * chunkTileRows;
