@@ -50,9 +50,9 @@ public static class NetCdfContract
         var info = NetCdfFieldReader.ReadInfo(file);
         ValidateField(info);
         var data = file.Dataset(info.VariableName);
-        var dims = data.Space.Dimensions;
-        Require(info.LevelType == LevelType.SingleLevel ? dims.Length == 2 :
-            dims.Length == 3 && dims[0] == (ulong)info.Levels.Length, "dimensions");
+        var dimensions = data.Space.Dimensions;
+        Require(info.LevelType == LevelType.SingleLevel ? dimensions.Length == 2 :
+            dimensions.Length == 3 && dimensions[0] == (ulong)info.Levels.Length, "dimensions");
         RequireFloat(data);
         Require(Attr(data, "grid_mapping") == "latitude_longitude" &&
             Attr(file.Dataset("latitude_longitude"), "grid_mapping_name") == "latitude_longitude", "grid mapping");
@@ -63,22 +63,22 @@ public static class NetCdfContract
                 return false;
             }
 
-            var attr = data.Attribute(name);
-            Require(attr.Type.Class == H5DataTypeClass.FloatingPoint && attr.Type.Size == 4 &&
-                attr.Read<float[]>() is [float.NaN], name);
+            var attribute = data.Attribute(name);
+            Require(attribute.Type.Class == H5DataTypeClass.FloatingPoint && attribute.Type.Size == 4 &&
+                attribute.Read<float[]>() is [float.NaN], name);
             return true;
         }
 
         Axis("latitude", "degrees_north", GlobalGrid.LatitudeCount, GlobalGrid.Lat);
         Axis("longitude", "degrees_east", GlobalGrid.LongitudeCount, GlobalGrid.Lon);
         float? scalarHeight = null;
-        var pressure = info.LevelType == LevelType.Pressure;
-        Require(file.LinkExists("pressure") == pressure, "pressure coordinate");
-        if (pressure || file.LinkExists("height"))
+        var isPressureLevel = info.LevelType == LevelType.Pressure;
+        Require(file.LinkExists("pressure") == isPressureLevel, "pressure coordinate");
+        if (isPressureLevel || file.LinkExists("height"))
         {
-            var axis = file.Dataset(pressure ? "pressure" : "height");
+            var axis = file.Dataset(isPressureLevel ? "pressure" : "height");
             RequireFloat(axis);
-            Require(Attr(axis, "units") == (pressure ? "Pa" : "m"), "vertical units");
+            Require(Attr(axis, "units") == (isPressureLevel ? "Pa" : "m"), "vertical units");
             if (info.LevelType == LevelType.SingleLevel)
             {
                 scalarHeight = axis.Read<float>();
@@ -86,8 +86,8 @@ public static class NetCdfContract
             }
             else
             {
-                Require(axis.Space.Dimensions.SequenceEqual([dims[0]]) &&
-                    !(pressure && file.LinkExists("height")), "vertical axis");
+                Require(axis.Space.Dimensions.SequenceEqual([dimensions[0]]) &&
+                    !(isPressureLevel && file.LinkExists("height")), "vertical axis");
             }
         }
 
@@ -109,39 +109,39 @@ public static class NetCdfContract
         {
             var axis = file.Dataset(name);
             RequireUnscaled(axis);
-            var period = name == "forecast_period";
-            Require(Attr(axis, "units") == (period ? "seconds" : Epoch) &&
-                (period || Attr(axis, "calendar") == "standard"), $"{name} units/calendar");
-            Require(axis.Space.Dimensions.Length == 0 && Seconds(axis, period).SequenceEqual([value]), name);
+            var isForecastPeriod = name == "forecast_period";
+            Require(Attr(axis, "units") == (isForecastPeriod ? "seconds" : Epoch) &&
+                (isForecastPeriod || Attr(axis, "calendar") == "standard"), $"{name} units/calendar");
+            Require(axis.Space.Dimensions.Length == 0 && Seconds(axis, isForecastPeriod).SequenceEqual([value]), name);
             var bounds = name + "_bnds";
             Require(file.LinkExists(bounds) == interval.HasValue &&
                 Attr(axis, "bounds") == (interval.HasValue ? bounds : null), $"{name} bounds");
             if (interval is int duration)
             {
-                var pair = file.Dataset(bounds);
-                RequireUnscaled(pair);
-                Require(pair.Space.Dimensions.SequenceEqual([2UL]) &&
-                    Seconds(pair, period).SequenceEqual([value - duration, value]), bounds);
+                var timeBounds = file.Dataset(bounds);
+                RequireUnscaled(timeBounds);
+                Require(timeBounds.Space.Dimensions.SequenceEqual([2UL]) &&
+                    Seconds(timeBounds, isForecastPeriod).SequenceEqual([value - duration, value]), bounds);
             }
         }
     }
 
-    private static IEnumerable<long> Seconds(IH5Dataset axis, bool period)
+    private static IEnumerable<long> Seconds(IH5Dataset axis, bool isForecastPeriod)
     {
-        Require(axis.Type.Class == H5DataTypeClass.FixedPoint && axis.Type.Size == (period ? 4 : 8), axis.Name);
-        return period ? axis.Read<int[]>().Select(i => (long)i) : axis.Read<long[]>();
+        Require(axis.Type.Class == H5DataTypeClass.FixedPoint && axis.Type.Size == (isForecastPeriod ? 4 : 8), axis.Name);
+        return isForecastPeriod ? axis.Read<int[]>().Select(i => (long)i) : axis.Read<long[]>();
     }
 
-    private static string? Attr(IH5Dataset d, string name) =>
-        d.AttributeExists(name) ? d.Attribute(name).Read<string>() : null;
+    private static string? Attr(IH5Dataset dataset, string name) =>
+        dataset.AttributeExists(name) ? dataset.Attribute(name).Read<string>() : null;
 
-    private static void RequireUnscaled(IH5Dataset d) =>
-        Require(!d.AttributeExists("scale_factor") && !d.AttributeExists("add_offset"), "unsupported scaling");
+    private static void RequireUnscaled(IH5Dataset dataset) =>
+        Require(!dataset.AttributeExists("scale_factor") && !dataset.AttributeExists("add_offset"), "unsupported scaling");
 
-    private static void RequireFloat(IH5Dataset d)
+    private static void RequireFloat(IH5Dataset dataset)
     {
-        RequireUnscaled(d);
-        Require(d.Type.Class == H5DataTypeClass.FloatingPoint && d.Type.Size == 4, $"{d.Name} float32");
+        RequireUnscaled(dataset);
+        Require(dataset.Type.Class == H5DataTypeClass.FloatingPoint && dataset.Type.Size == 4, $"{dataset.Name} float32");
     }
 
     internal static void ValidateField(FieldInfo info)
@@ -154,9 +154,9 @@ public static class NetCdfContract
         for (var i = 0; i < info.Levels.Length; i++)
         {
             var value = info.Levels[i];
-            var pressure = info.LevelType == LevelType.Pressure;
-            Require(float.IsFinite(value) && (!pressure || value > 0) &&
-                (i == 0 || (pressure ? value < info.Levels[i - 1] : value > info.Levels[i - 1])), "ordered levels");
+            var isPressureLevel = info.LevelType == LevelType.Pressure;
+            Require(float.IsFinite(value) && (!isPressureLevel || value > 0) &&
+                (i == 0 || (isPressureLevel ? value < info.Levels[i - 1] : value > info.Levels[i - 1])), "ordered levels");
         }
     }
 

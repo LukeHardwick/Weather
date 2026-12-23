@@ -9,10 +9,10 @@ internal sealed class FileProcessor(TileStore store)
         ValidatedFile item, ModelRun run, CoverageLayout layout, short parameterId,
         SemaphoreSlim dbWriters, CancellationToken scheduling, CancellationToken ct)
     {
-        var (file, field, revision, info, correct) = item;
+        var (file, field, revision, fieldInfo, correct) = item;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
             layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds, correct);
-        var bands = TileScheme.SplitBands(layout.Range, info.LevelCount);
+        var bands = TileScheme.SplitBands(layout.Range, fieldInfo.LevelCount);
         revision.Stamp.Check(file.Path);
 
         // Predecode small forecasts before taking a writer slot. Check terrain ownership before decoding.
@@ -46,11 +46,11 @@ internal sealed class FileProcessor(TileStore store)
             }
 
             // Never keep more than one World band alive.
-            using var nc = NetCdfFieldReader.Open(file.Path);
+            using var sourceFile = NetCdfFieldReader.Open(file.Path);
             foreach (var band in bands)
             {
                 token.ThrowIfCancellationRequested();
-                using var slab = nc.ReadSlab(band);
+                using var slab = sourceFile.ReadSlab(band);
                 // Return both buffers after COPY so the continuation can reuse them for its next band.
                 using var batch = TileBuilder.Build(slab);
                 yield return batch;

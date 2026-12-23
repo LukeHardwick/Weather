@@ -93,18 +93,18 @@ public static class NetCdfFieldReader
         // The main variable is the one that carries a grid_mapping attribute.
         var dataset = file.Children()
             .OfType<IH5Dataset>()
-            .SingleOrDefault(d => !CoordinateNames.Contains(d.Name) && d.AttributeExists("grid_mapping"))
+            .SingleOrDefault(candidate => !CoordinateNames.Contains(candidate.Name) && candidate.AttributeExists("grid_mapping"))
             ?? throw new InvalidDataException("No gridded data variable found.");
 
-        var dims = dataset.Space.Dimensions;
-        if (dims.Length is not (2 or 3) || dims[^2] > int.MaxValue || dims[^1] > int.MaxValue)
+        var dimensions = dataset.Space.Dimensions;
+        if (dimensions.Length is not (2 or 3) || dimensions[^2] > int.MaxValue || dimensions[^1] > int.MaxValue)
         {
             throw new InvalidDataException("Unsupported field dimensions.");
         }
 
         var levelType = LevelType.SingleLevel;
         float[] levels = [];
-        if (dims.Length == 3)
+        if (dimensions.Length == 3)
         {
             if (file.LinkExists("pressure")) { levelType = LevelType.Pressure; levels = file.Dataset("pressure").Read<float[]>(); }
             else if (file.LinkExists("height")) { levelType = LevelType.Height; levels = file.Dataset("height").Read<float[]>(); }
@@ -122,8 +122,8 @@ public static class NetCdfFieldReader
             StringAttr(dataset, "cell_methods"),
             levelType,
             levels,
-            (int)dims[^2],
-            (int)dims[^1]);
+            (int)dimensions[^2],
+            (int)dimensions[^1]);
     }
 
     /// <summary>Opens a Met Office NetCDF-4 file memory-mapped for reading one or more bands.</summary>
@@ -169,9 +169,9 @@ public static class NetCdfFieldReader
         }
 
         var dataset = (NativeDataset)file.Dataset(info.VariableName);
-        var nLevels = info.LevelCount;
-        var cells = checked(range.Rows * range.Cols);
-        var totalFloats = checked(nLevels * cells);
+        var levelCount = info.LevelCount;
+        var cellsPerLevel = checked(range.Rows * range.Cols);
+        var totalFloats = checked(levelCount * cellsPerLevel);
 
         var buffer = ArrayPool<float>.Shared.Rent(totalFloats);
         try
@@ -181,16 +181,16 @@ public static class NetCdfFieldReader
             const int PerLevelCacheSlots = 251;
             const ulong PerLevelCacheBytes = 4 * 1024 * 1024;
 
-            for (var k = 0; k < nLevels; k++)
+            for (var levelIndex = 0; levelIndex < levelCount; levelIndex++)
             {
-                var access = new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(PerLevelCacheSlots, PerLevelCacheBytes));
+                var datasetAccess = new H5DatasetAccess(ChunkCache: new SimpleReadingChunkCache(PerLevelCacheSlots, PerLevelCacheBytes));
                 Selection selection = info.LevelType == LevelType.SingleLevel
                     ? new HyperslabSelection(2, [(ulong)range.I0, (ulong)range.J0], [(ulong)range.Rows, (ulong)range.Cols])
-                    : new HyperslabSelection(3, [(ulong)k, (ulong)range.I0, (ulong)range.J0], [1, (ulong)range.Rows, (ulong)range.Cols]);
-                dataset.Read(access, buffer.AsSpan(k * cells, cells), fileSelection: selection, memoryDims: [(ulong)cells]);
+                    : new HyperslabSelection(3, [(ulong)levelIndex, (ulong)range.I0, (ulong)range.J0], [1, (ulong)range.Rows, (ulong)range.Cols]);
+                dataset.Read(datasetAccess, buffer.AsSpan(levelIndex * cellsPerLevel, cellsPerLevel), fileSelection: selection, memoryDims: [(ulong)cellsPerLevel]);
             }
 
-            return new FieldSlab(info, range, nLevels, cells, buffer);
+            return new FieldSlab(info, range, levelCount, cellsPerLevel, buffer);
         }
         catch
         {

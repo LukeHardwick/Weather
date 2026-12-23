@@ -26,11 +26,11 @@ public static class GlobalGrid
             throw new ArgumentOutOfRangeException(nameof(box), "Bounding box coordinates must be finite.");
         }
 
-        var i0 = (int)Math.Ceiling((box.MinLatitude - OriginLatitude) / LatitudeStep - 1e-9);
-        var i1 = (int)Math.Floor((box.MaxLatitude - OriginLatitude) / LatitudeStep + 1e-9);
-        var j0 = (int)Math.Ceiling((box.MinLongitude - OriginLongitude) / LongitudeStep - 1e-9);
-        var j1 = (int)Math.Floor((box.MaxLongitude - OriginLongitude) / LongitudeStep + 1e-9);
-        return new CellRange(Math.Max(0, i0), Math.Min(LatitudeCount - 1, i1), Math.Max(0, j0), Math.Min(LongitudeCount - 1, j1));
+        var firstRow = (int)Math.Ceiling((box.MinLatitude - OriginLatitude) / LatitudeStep - 1e-9);
+        var lastRow = (int)Math.Floor((box.MaxLatitude - OriginLatitude) / LatitudeStep + 1e-9);
+        var firstColumn = (int)Math.Ceiling((box.MinLongitude - OriginLongitude) / LongitudeStep - 1e-9);
+        var lastColumn = (int)Math.Floor((box.MaxLongitude - OriginLongitude) / LongitudeStep + 1e-9);
+        return new CellRange(Math.Max(0, firstRow), Math.Min(LatitudeCount - 1, lastRow), Math.Max(0, firstColumn), Math.Min(LongitudeCount - 1, lastColumn));
     }
 }
 

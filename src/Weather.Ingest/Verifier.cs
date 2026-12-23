@@ -23,72 +23,72 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, options.Value.Coverage, ct);
         var parameters = await db.Parameters.AsNoTracking()
-            .Where(p => p.DatasetId == layout.Dataset.Id)
-            .ToDictionaryAsync(p => p.Code, ct);
-        var references = plan.Runs.Select(r => r.Plan.ReferenceTime).ToArray();
+            .Where(parameter => parameter.DatasetId == layout.Dataset.Id)
+            .ToDictionaryAsync(parameter => parameter.Code, ct);
+        var references = plan.Runs.Select(run => run.Plan.ReferenceTime).ToArray();
         var runs = await db.ModelRuns.AsNoTracking()
-            .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id && references.Contains(r.ReferenceTime))
-            .ToDictionaryAsync(r => r.ReferenceTime, ct);
+            .Where(run => run.DatasetId == layout.Dataset.Id && run.CoverageId == layout.Coverage.Id && references.Contains(run.ReferenceTime))
+            .ToDictionaryAsync(run => run.ReferenceTime, ct);
 
-        var files = plan.Runs.SelectMany(r => r.Files).ToList();
+        var files = plan.Runs.SelectMany(run => run.Files).ToList();
         if (files.Count == 0)
         {
             return false;
         }
 
-        var allOk = true;
-        foreach (var (f, field, revision, info, _) in files)
+        var allFilesMatch = true;
+        foreach (var (file, field, revision, fieldInfo, _) in files)
         {
-            var name = Path.GetFileName(f.Path);
-            if (!runs.TryGetValue(f.ReferenceTime, out var run) || (run.Status != RunStatus.Complete && !(subset && run.Status == RunStatus.Partial)))
+            var name = Path.GetFileName(file.Path);
+            if (!runs.TryGetValue(file.ReferenceTime, out var run) || (run.Status != RunStatus.Complete && !(subset && run.Status == RunStatus.Partial)))
             {
                 LogRunNotLoaded(name, layout.Coverage.Name, run?.Status ?? "missing");
-                allOk = false;
+                allFilesMatch = false;
                 continue;
             }
 
             // One consistent snapshot for the outcome, publication and all World bands of this field.
             await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-            revision.Stamp.Check(f.Path);
-            if (!await db.IngestedFiles.AnyAsync(i => i.RunId == run.Id && i.FileName == name &&
-                i.SourceSha256 == revision.Sha256 && (i.Status == FileOutcome.Ok || i.Status == FileOutcome.Superseded), ct))
+            revision.Stamp.Check(file.Path);
+            if (!await db.IngestedFiles.AnyAsync(outcome => outcome.RunId == run.Id && outcome.FileName == name &&
+                outcome.SourceSha256 == revision.Sha256 && (outcome.Status == FileOutcome.Ok || outcome.Status == FileOutcome.Superseded), ct))
             {
                 LogRunNotLoaded(name, layout.Coverage.Name, "missing or changed source revision");
-                allOk = false;
+                allFilesMatch = false;
                 continue;
             }
 
-            if (!parameters.TryGetValue(f.ParameterCode, out var p))
+            if (!parameters.TryGetValue(file.ParameterCode, out var parameter))
             {
-                LogUnknownParameter(name, f.ParameterCode);
-                allOk = false;
+                LogUnknownParameter(name, file.ParameterCode);
+                allFilesMatch = false;
                 continue;
             }
 
             PublishedField? published = field.IsStatic
-                ? await db.StaticAvailability.AsNoTracking().SingleOrDefaultAsync(a =>
-                    a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id, ct)
-                : await db.FieldAvailability.AsNoTracking().SingleOrDefaultAsync(a =>
-                    a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id && a.ValidTime == f.ValidTime, ct);
-            if (published is null || !p.Matches(info) ||
-                !ValidPublication(published, f, field, revision, layout, info.LevelCount))
+                ? await db.StaticAvailability.AsNoTracking().SingleOrDefaultAsync(availability =>
+                    availability.CoverageId == layout.Coverage.Id && availability.ParameterId == parameter.Id, ct)
+                : await db.FieldAvailability.AsNoTracking().SingleOrDefaultAsync(availability =>
+                    availability.CoverageId == layout.Coverage.Id && availability.ParameterId == parameter.Id && availability.ValidTime == file.ValidTime, ct);
+            if (published is null || !parameter.Matches(fieldInfo) ||
+                !ValidPublication(published, file, field, revision, layout, fieldInfo.LevelCount))
             {
                 LogRunNotLoaded(name, layout.Coverage.Name, "missing or inconsistent field availability");
-                allOk = false;
+                allFilesMatch = false;
                 continue;
             }
 
-            var ok = await VerifyFileAsync(db, layout, f, p, published, ct);
+            var fileMatches = await VerifyFileAsync(db, layout, file, parameter, published, ct);
             await snapshot.CommitAsync(ct);
-            allOk &= ok;
+            allFilesMatch &= fileMatches;
         }
 
-        if (allOk)
+        if (allFilesMatch)
         {
             LogVerified(files.Count);
         }
 
-        return allOk;
+        return allFilesMatch;
     }
 
     private static bool ValidPublication(PublishedField published, MetOfficeFileName file, FieldDefinition field,
@@ -116,11 +116,11 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     }
 
     private async Task<bool> VerifyFileAsync(WeatherDbContext db, CoverageLayout layout, MetOfficeFileName file,
-        Parameter param, PublishedField published, CancellationToken ct)
+        Parameter parameter, PublishedField published, CancellationToken ct)
     {
         var name = Path.GetFileName(file.Path);
         var superseded = published is FieldAvailability && published.ReferenceTime > file.ReferenceTime;
-        using var nc = superseded ? null : NetCdfFieldReader.Open(file.Path);
+        using var sourceFile = superseded ? null : NetCdfFieldReader.Open(file.Path);
         var comparison = new Comparison();
 
         foreach (var band in TileScheme.SplitBands(layout.Range, published.LevelCount))
@@ -132,9 +132,9 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             }
 
             // A newer forecast has no comparable source here. Still validate every band of the winner.
-            if (nc is not null)
+            if (sourceFile is not null)
             {
-                using var original = nc.ReadSlab(band);
+                using var original = sourceFile.ReadSlab(band);
                 CompareValues(original, tiles, comparison);
             }
         }
@@ -151,26 +151,26 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             return true;
         }
 
-        LogMismatch(name, comparison.Compared, comparison.Mismatches, comparison.MaxError, param.Units);
+        LogMismatch(name, comparison.Compared, comparison.Mismatches, comparison.MaxError, parameter.Units);
         return false;
     }
 
     private static Task<List<StoredTile>> LoadBandAsync(WeatherDbContext db, CoverageLayout layout,
         PublishedField published, CellRange band, CancellationToken ct)
     {
-        var (ty0, ty1, tx0, tx1) = TileScheme.TileRange(band);
+        var (firstTileY, lastTileY, firstTileX, lastTileX) = TileScheme.TileRange(band);
         var coverageId = published.CoverageId;
         var parameterId = published.ParameterId;
         return published is FieldAvailability forecast
             ? db.Tiles.AsNoTracking()
-                .Where(t => t.CoverageId == coverageId && t.ParameterId == parameterId && t.ValidTime == forecast.ValidTime
-                    && t.TileY >= ty0 && t.TileY <= ty1 && t.TileX >= tx0 && t.TileX <= tx1)
-                .Select(t => new StoredTile(t.TileY, t.TileX, t.LevelCount, t.ReferenceTime, t.Data))
+                .Where(tile => tile.CoverageId == coverageId && tile.ParameterId == parameterId && tile.ValidTime == forecast.ValidTime
+                    && tile.TileY >= firstTileY && tile.TileY <= lastTileY && tile.TileX >= firstTileX && tile.TileX <= lastTileX)
+                .Select(tile => new StoredTile(tile.TileY, tile.TileX, tile.LevelCount, tile.ReferenceTime, tile.Data))
                 .ToListAsync(ct)
             : db.StaticTiles.AsNoTracking()
-                .Where(t => t.CoverageId == coverageId && t.ParameterId == parameterId
-                    && t.TileY >= ty0 && t.TileY <= ty1 && t.TileX >= tx0 && t.TileX <= tx1)
-                .Select(t => new StoredTile(t.TileY, t.TileX, t.LevelCount, t.ReferenceTime, t.Data))
+                .Where(tile => tile.CoverageId == coverageId && tile.ParameterId == parameterId
+                    && tile.TileY >= firstTileY && tile.TileY <= lastTileY && tile.TileX >= firstTileX && tile.TileX <= lastTileX)
+                .Select(tile => new StoredTile(tile.TileY, tile.TileX, tile.LevelCount, tile.ReferenceTime, tile.Data))
                 .ToListAsync(ct);
     }
 
@@ -184,7 +184,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             return false;
         }
 
-        if (tiles.Any(t => t.ReferenceTime != published.ReferenceTime))
+        if (tiles.Any(tile => tile.ReferenceTime != published.ReferenceTime))
         {
             LogRunNotLoaded(name, layout.Coverage.Name, "tile provenance differs from availability");
             return false;
@@ -213,21 +213,21 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     {
         var band = original.Range;
         var values = new float[TileScheme.TileHeight * TileScheme.TileWidth];
-        foreach (var t in tiles)
+        foreach (var tile in tiles)
         {
-            var codec = new TileCodec(t.LevelCount, t.Data);
-            for (var k = 0; k < t.LevelCount; k++)
+            var codec = new TileCodec(tile.LevelCount, tile.Data);
+            for (var levelIndex = 0; levelIndex < tile.LevelCount; levelIndex++)
             {
-                codec.DecodeLevel(k, values);
-                var expectedLevel = original.LevelSpan(k);
-                for (var y = 0; y < TileScheme.TileHeight; y++)
+                codec.DecodeLevel(levelIndex, values);
+                var expectedLevel = original.LevelSpan(levelIndex);
+                for (var tileRow = 0; tileRow < TileScheme.TileHeight; tileRow++)
                 {
-                    for (var x = 0; x < TileScheme.TileWidth; x++)
+                    for (var tileColumn = 0; tileColumn < TileScheme.TileWidth; tileColumn++)
                     {
-                        var stored = values[y * TileScheme.TileWidth + x];
-                        var row = t.TileY * TileScheme.TileHeight + y - band.I0;
-                        var col = t.TileX * TileScheme.TileWidth + x - band.J0;
-                        var expected = expectedLevel[row * band.Cols + col];
+                        var stored = values[tileRow * TileScheme.TileWidth + tileColumn];
+                        var bandRow = tile.TileY * TileScheme.TileHeight + tileRow - band.I0;
+                        var bandColumn = tile.TileX * TileScheme.TileWidth + tileColumn - band.J0;
+                        var expected = expectedLevel[bandRow * band.Cols + bandColumn];
                         result.Compared++;
 
                         if (MatchesSource(stored, expected))
