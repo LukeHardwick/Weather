@@ -9,9 +9,9 @@ internal static class BenchServices
             return configured;
         }
 
-        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d is not null; d = d.Parent)
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            var candidate = Path.Combine(d.FullName, "data", "samples");
+            var candidate = Path.Combine(directory.FullName, "data", "samples");
             if (Directory.Exists(candidate))
             {
                 return candidate;

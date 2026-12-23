@@ -16,9 +16,9 @@ public class DecodeBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        var dir = BenchServices.SamplesDir();
-        _pressureFile = Directory.GetFiles(dir, "*-temperature_on_pressure_levels.nc").First();
-        _singleFile = Directory.GetFiles(dir, "*temperature_at_screen_level.nc").First();
+        var samplesDirectory = BenchServices.SamplesDir();
+        _pressureFile = Directory.GetFiles(samplesDirectory, "*-temperature_on_pressure_levels.nc").First();
+        _singleFile = Directory.GetFiles(samplesDirectory, "*temperature_at_screen_level.nc").First();
 
         _missionLand = TileScheme.AlignToTiles(GlobalGrid.RangeFor(BoundingBox.MissionLand));
 

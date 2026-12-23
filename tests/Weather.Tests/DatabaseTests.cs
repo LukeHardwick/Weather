@@ -148,20 +148,20 @@ public sealed class PartitionTests : IAsyncLifetime
     public async Task TwoSessionsCreatingTheSameDaysPartition_BothSucceed()
     {
         var ct = TestContext.Current.CancellationToken;
-        await using var a = await _dataSource!.OpenConnectionAsync(ct);
-        await using var tx = await a.BeginTransactionAsync(ct);
-        await EnsurePartitionAsync(a, new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc), ct);
+        await using var firstConnection = await _dataSource!.OpenConnectionAsync(ct);
+        await using var firstTransaction = await firstConnection.BeginTransactionAsync(ct);
+        await EnsurePartitionAsync(firstConnection, new DateTime(2099, 1, 1, 6, 0, 0, DateTimeKind.Utc), ct);
 
-        var b = Task.Run(async () =>
+        var secondSession = Task.Run(async () =>
         {
-            await using var conn = await _dataSource.OpenConnectionAsync(ct);
-            await EnsurePartitionAsync(conn, new DateTime(2099, 1, 1, 12, 0, 0, DateTimeKind.Utc), ct);
+            await using var secondConnection = await _dataSource.OpenConnectionAsync(ct);
+            await EnsurePartitionAsync(secondConnection, new DateTime(2099, 1, 1, 12, 0, 0, DateTimeKind.Utc), ct);
         }, ct);
         await Task.Delay(500, ct);
-        Assert.False(b.IsCompleted, "The second session should wait for the first.");
+        Assert.False(secondSession.IsCompleted, "The second session should wait for the first.");
 
-        await tx.CommitAsync(ct);
-        await b;
+        await firstTransaction.CommitAsync(ct);
+        await secondSession;
 
         await using var check = _dataSource.CreateCommand($"SELECT to_regclass('{Partition}') IS NOT NULL");
         Assert.True((bool)(await check.ExecuteScalarAsync(ct))!);

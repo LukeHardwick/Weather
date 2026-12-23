@@ -61,14 +61,14 @@ public sealed class TileCodecTests
     {
         var codec = new TileCodec(source.Length, data);
         var decoded = new float[1024];
-        for (var k = 0; k < source.Length; k++)
+        for (var levelIndex = 0; levelIndex < source.Length; levelIndex++)
         {
-            codec.DecodeLevel(k, decoded);
-            for (var i = 0; i < decoded.Length; i++)
+            codec.DecodeLevel(levelIndex, decoded);
+            for (var cellIndex = 0; cellIndex < decoded.Length; cellIndex++)
             {
-                var bits = BitConverter.SingleToInt32Bits(source[k][i] == 0 ? 0f : source[k][i]);
-                Assert.Equal(bits, BitConverter.SingleToInt32Bits(decoded[i]));
-                Assert.Equal(bits, BitConverter.SingleToInt32Bits(codec.ReadCell(k, i)));
+                var expectedBits = BitConverter.SingleToInt32Bits(source[levelIndex][cellIndex] == 0 ? 0f : source[levelIndex][cellIndex]);
+                Assert.Equal(expectedBits, BitConverter.SingleToInt32Bits(decoded[cellIndex]));
+                Assert.Equal(expectedBits, BitConverter.SingleToInt32Bits(codec.ReadCell(levelIndex, cellIndex)));
             }
         }
     }

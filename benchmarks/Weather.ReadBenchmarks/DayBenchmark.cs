@@ -39,8 +39,8 @@ internal static class DayBenchmark
             {
                 var reference = Fixture.Start.AddHours(hour);
                 var run = MetOfficeFileName.FormatTime(reference);
-                var dir = output.CreateSubdirectory(run);
-                await MeasureAsync(settings.ConnectionString, dir, source, hour / 6 + 1, bytes[hour / 6]);
+                var runDirectory = output.CreateSubdirectory(run);
+                await MeasureAsync(settings.ConnectionString, runDirectory, source, hour / 6 + 1, bytes[hour / 6]);
             }
 
             await Reads.RunAsync(source);
@@ -53,12 +53,12 @@ internal static class DayBenchmark
         }
     }
 
-    private static async Task MeasureAsync(string connection, DirectoryInfo dir, NpgsqlDataSource source, int cycle, long sourceBytes)
+    private static async Task MeasureAsync(string connection, DirectoryInfo runDirectory, NpgsqlDataSource source, int cycle, long sourceBytes)
     {
         var start = new ProcessStartInfo("/usr/bin/time")
         {
             ArgumentList = { "-l", "dotnet", "src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll", "ingest",
-                Path.Combine("data", "raw", dir.Name), "--report", Path.Combine(dir.FullName, "ingest-summary-run.json") },
+                Path.Combine("data", "raw", runDirectory.Name), "--report", Path.Combine(runDirectory.FullName, "ingest-summary-run.json") },
             RedirectStandardError = true,
             RedirectStandardOutput = true,
             Environment =
@@ -75,23 +75,23 @@ internal static class DayBenchmark
         var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         watch.Stop();
-        var log = Path.Combine(dir.FullName, "process.log");
+        var log = Path.Combine(runDirectory.FullName, "process.log");
         await File.WriteAllTextAsync(log, await stdout + await stderr);
         if (process.ExitCode != 0)
         {
             throw new InvalidOperationException($"CLI failed. See {log}");
         }
 
-        var report = dir.GetFiles("ingest-summary-*.json").Single();
+        var report = runDirectory.GetFiles("ingest-summary-*.json").Single();
         using var summary = JsonDocument.Parse(await File.ReadAllTextAsync(report.FullName));
         var run = summary.RootElement.EnumerateArray().Single();
-        if (run.GetProperty("Run").GetString() != dir.Name || run.GetProperty("Files").GetInt32() != 305
+        if (run.GetProperty("Run").GetString() != runDirectory.Name || run.GetProperty("Files").GetInt32() != 305
             || run.GetProperty("SourceBytes").GetInt64() != sourceBytes || run.GetProperty("Status").GetString() != "complete")
         {
             throw new InvalidDataException($"Unexpected CLI summary in {report.FullName}");
         }
 
-        var rss = (await stderr).Split('\n').Single(l => l.Contains("maximum resident set size", StringComparison.Ordinal))
+        var peakRssText = (await stderr).Split('\n').Single(l => l.Contains("maximum resident set size", StringComparison.Ordinal))
             .TrimStart().Split(' ')[0];
         await using var stats = source.CreateCommand("""
             WITH tiles AS (
@@ -106,21 +106,21 @@ internal static class DayBenchmark
         await rows.ReadAsync();
         if (rows.GetInt64(0) != cycle * 24320 + 80)
         {
-            throw new InvalidDataException($"Unexpected tile count after {dir.Name}");
+            throw new InvalidDataException($"Unexpected tile count after {runDirectory.Name}");
         }
 
         var result = JsonSerializer.Serialize(new
         {
-            run = dir.Name,
+            run = runDirectory.Name,
             sourceBytes,
             elapsedSeconds = watch.Elapsed.TotalSeconds,
-            peakRssBytes = long.Parse(rss, System.Globalization.CultureInfo.InvariantCulture),
+            peakRssBytes = long.Parse(peakRssText, System.Globalization.CultureInfo.InvariantCulture),
             cumulativeTiles = rows.GetInt64(0),
             cumulativeFallback = rows.GetInt64(1),
             cumulativePayloadBytes = rows.GetInt64(2),
             cumulativeDiskBytes = rows.GetInt64(3)
         });
-        await File.WriteAllTextAsync(Path.Combine(dir.FullName, "metrics.json"), result);
+        await File.WriteAllTextAsync(Path.Combine(runDirectory.FullName, "metrics.json"), result);
         Console.WriteLine(result);
     }
 }
