@@ -157,22 +157,6 @@ namespace Weather.Data.Migrations
                         });
                 });
 
-            modelBuilder.Entity("Weather.Data.ExpectedFile", b =>
-                {
-                    b.Property<int>("RunId")
-                        .HasColumnType("integer")
-                        .HasColumnName("run_id");
-
-                    b.Property<string>("FileName")
-                        .HasColumnType("text")
-                        .HasColumnName("file_name");
-
-                    b.HasKey("RunId", "FileName")
-                        .HasName("pk_expected_file");
-
-                    b.ToTable("expected_file", (string)null);
-                });
-
             modelBuilder.Entity("Weather.Data.FieldAvailability", b =>
                 {
                     b.Property<short>("CoverageId")
@@ -383,6 +367,10 @@ namespace Weather.Data.Migrations
                     b.Property<DateTime>("ReferenceTime")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("reference_time");
+
+                    b.Property<int>("ScheduleVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("schedule_version");
 
                     b.Property<DateTime>("StartedAt")
                         .HasColumnType("timestamp with time zone")
@@ -670,16 +658,6 @@ namespace Weather.Data.Migrations
                     b.Navigation("Grid");
                 });
 
-            modelBuilder.Entity("Weather.Data.ExpectedFile", b =>
-                {
-                    b.HasOne("Weather.Data.ModelRun", null)
-                        .WithMany("ExpectedFiles")
-                        .HasForeignKey("RunId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired()
-                        .HasConstraintName("fk_expected_file_model_runs_run_id");
-                });
-
             modelBuilder.Entity("Weather.Data.FieldAvailability", b =>
                 {
                     b.HasOne("Weather.Data.Parameter", null)
@@ -781,11 +759,6 @@ namespace Weather.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_tile_scheme_grid_grid_id");
-                });
-
-            modelBuilder.Entity("Weather.Data.ModelRun", b =>
-                {
-                    b.Navigation("ExpectedFiles");
                 });
 #pragma warning restore 612, 618
         }

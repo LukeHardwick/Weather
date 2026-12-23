@@ -2,7 +2,7 @@ namespace Weather.Data;
 
 public sealed class ModelRun
 {
-    public List<ExpectedFile> ExpectedFiles { get; } = [];
+    public int ScheduleVersion { get; set; }
     public int Id { get; set; }
     public short DatasetId { get; set; }
     public DateTime ReferenceTime { get; set; }

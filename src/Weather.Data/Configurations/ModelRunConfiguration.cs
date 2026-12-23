@@ -22,13 +22,3 @@ public sealed class ModelRunConfiguration : IEntityTypeConfiguration<ModelRun>
             .OnDelete(DeleteBehavior.Restrict);
     }
 }
-
-public sealed class ExpectedFileConfiguration : IEntityTypeConfiguration<ExpectedFile>
-{
-    public void Configure(EntityTypeBuilder<ExpectedFile> builder)
-    {
-        builder.ToTable("expected_file");
-        builder.HasKey(x => new { x.RunId, x.FileName });
-        builder.HasOne<ModelRun>().WithMany(x => x.ExpectedFiles).HasForeignKey(x => x.RunId);
-    }
-}

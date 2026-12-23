@@ -20,10 +20,3 @@ public sealed class FieldAvailability : PublishedField
 }
 
 public sealed class StaticAvailability : PublishedField;
-
-/// <summary>Canonical parameter/lead key expected even when a run starts with a subset.</summary>
-public sealed class ExpectedFile
-{
-    public int RunId { get; set; }
-    public required string FileName { get; set; }
-}

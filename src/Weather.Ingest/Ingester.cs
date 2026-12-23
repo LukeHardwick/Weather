@@ -77,10 +77,10 @@ internal sealed partial class Ingester(
             var stored = await db.ModelRuns.AsNoTracking()
                 .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id
                     && r.ReferenceTime == run.ReferenceTime)
-                .Select(r => r.ExpectedFiles.Select(f => f.FileName).ToList()).SingleOrDefaultAsync(ct);
-            if (stored is not null && !run.Expected.SetEquals(stored))
+                .Select(r => (int?)r.ScheduleVersion).SingleOrDefaultAsync(ct);
+            if (stored is int version)
             {
-                throw new InvalidDataException($"Stored run manifest differs for {run.ReferenceTime:O}.");
+                RunSchedule.RequireSupported(version);
             }
 
             var outcomes = await (from f in db.IngestedFiles
@@ -178,10 +178,10 @@ internal sealed partial class Ingester(
                 ReferenceTime = referenceTime,
                 CoverageId = coverage.Id,
                 Status = RunStatus.Loading,
+                ScheduleVersion = RunSchedule.Version,
                 MaxLeadHours = maxLead,
                 StartedAt = DateTime.UtcNow
             };
-            run.ExpectedFiles.AddRange(runPlan.Expected.Select(name => new ExpectedFile { FileName = name }));
             db.ModelRuns.Add(run);
         }
         else
@@ -268,12 +268,7 @@ internal sealed partial class Ingester(
 
     private static async Task ReconcileAsync(WeatherDbContext db, ModelRun run, CancellationToken ct)
     {
-        var expected = await db.ExpectedFiles.Where(e => e.RunId == run.Id).Select(e => e.FileName).ToListAsync(ct);
-        if (expected.Count == 0)
-        {
-            throw new InvalidDataException("Missing run manifest.");
-        }
-
+        var expected = RunSchedule.Expected(run.ScheduleVersion, run.ReferenceTime);
         var outcomes = await db.IngestedFiles.Where(f => f.RunId == run.Id)
             .Select(f => new { f.FileName, f.Status }).ToListAsync(ct);
         var succeeded = outcomes.Where(f => f.Status is FileOutcome.Ok or FileOutcome.Superseded).Select(f => f.FileName);
