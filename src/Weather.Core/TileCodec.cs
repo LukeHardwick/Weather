@@ -55,7 +55,7 @@ public readonly ref struct TileCodec
         return BitConverter.ToSingle(block) + BitConverter.ToSingle(block[4..]) * Code(block, index);
     }
 
-    private static int Code(ReadOnlySpan<byte> block, int i) => block[8 + i] | (block[8 + Cells + i] << 8);
+    private static int Code(ReadOnlySpan<byte> block, int cellIndex) => block[8 + cellIndex] | (block[8 + Cells + cellIndex] << 8);
 
     public void DecodeLevel(int level, scoped Span<float> destination)
     {
@@ -67,20 +67,20 @@ public readonly ref struct TileCodec
             return;
         }
 
-        var min = BitConverter.ToSingle(block);
+        var minimum = BitConverter.ToSingle(block);
         var step = BitConverter.ToSingle(block[4..]);
-        for (var i = 0; i < Cells; i++)
+        for (var cellIndex = 0; cellIndex < Cells; cellIndex++)
         {
-            output[i] = min + step * Code(block, i);
+            output[cellIndex] = minimum + step * Code(block, cellIndex);
         }
     }
 
     internal static bool TryPack(FieldSlab slab, int row, int col, int width, Span<float> scratch, Span<byte> data)
     {
-        for (var k = 0; k < slab.LevelCount; k++)
+        for (var levelIndex = 0; levelIndex < slab.LevelCount; levelIndex++)
         {
-            CopyLevel(slab.LevelSpan(k), row, col, width, scratch);
-            if (!Encode(scratch, data.Slice(k * BlockBytes, BlockBytes)))
+            CopyLevel(slab.LevelSpan(levelIndex), row, col, width, scratch);
+            if (!Encode(scratch, data.Slice(levelIndex * BlockBytes, BlockBytes)))
             {
                 return false;
             }
@@ -91,18 +91,18 @@ public readonly ref struct TileCodec
 
     private static void CopyLevel(ReadOnlySpan<float> source, int row, int col, int width, Span<float> output)
     {
-        for (var y = 0; y < TileScheme.TileHeight; y++)
+        for (var tileRow = 0; tileRow < TileScheme.TileHeight; tileRow++)
         {
-            source.Slice((row + y) * width + col, TileScheme.TileWidth).CopyTo(output[(y * TileScheme.TileWidth)..]);
+            source.Slice((row + tileRow) * width + col, TileScheme.TileWidth).CopyTo(output[(tileRow * TileScheme.TileWidth)..]);
         }
     }
 
     internal static void WriteRaw(FieldSlab slab, int row, int col, int width, Span<byte> data)
     {
         var values = MemoryMarshal.Cast<byte, float>(data);
-        for (var k = 0; k < slab.LevelCount; k++)
+        for (var levelIndex = 0; levelIndex < slab.LevelCount; levelIndex++)
         {
-            CopyLevel(slab.LevelSpan(k), row, col, width, values[(k * TileScheme.TileWidth * TileScheme.TileHeight)..]);
+            CopyLevel(slab.LevelSpan(levelIndex), row, col, width, values[(levelIndex * TileScheme.TileWidth * TileScheme.TileHeight)..]);
         }
 
         foreach (ref var value in values)
@@ -117,8 +117,8 @@ public readonly ref struct TileCodec
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private static bool Encode(ReadOnlySpan<float> source, Span<byte> block)
     {
-        var min = float.PositiveInfinity;
-        var exponent = int.MaxValue;
+        var minimum = float.PositiveInfinity;
+        var stepExponent = int.MaxValue;
         foreach (var value in source)
         {
             var bits = BitConverter.SingleToInt32Bits(value);
@@ -127,35 +127,35 @@ public readonly ref struct TileCodec
                 return false;
             }
 
-            if (value < min)
+            if (value < minimum)
             {
-                min = value;
+                minimum = value;
             }
 
             if (value != 0)
             {
-                var e = (bits >> 23) & 255;
+                var biasedExponent = (bits >> 23) & 255;
                 // The lowest set bit gives the finest required power-of-two unit.
-                var significand = (bits & 0x7fffff) | (e == 0 ? 0 : 1 << 23);
-                exponent = Math.Min(exponent, Math.Max(1, e) - 150 + BitOperations.TrailingZeroCount(significand));
+                var significand = (bits & 0x7fffff) | (biasedExponent == 0 ? 0 : 1 << 23);
+                stepExponent = Math.Min(stepExponent, Math.Max(1, biasedExponent) - 150 + BitOperations.TrailingZeroCount(significand));
             }
         }
 
-        min = min == 0 ? 0f : min;
-        var step = exponent == int.MaxValue ? 1f : MathF.ScaleB(1f, exponent);
-        BitConverter.TryWriteBytes(block, min);
+        minimum = minimum == 0 ? 0f : minimum;
+        var step = stepExponent == int.MaxValue ? 1f : MathF.ScaleB(1f, stepExponent);
+        BitConverter.TryWriteBytes(block, minimum);
         BitConverter.TryWriteBytes(block[4..], step);
-        for (var i = 0; i < Cells; i++)
+        for (var cellIndex = 0; cellIndex < Cells; cellIndex++)
         {
-            var value = source[i];
-            var code = (int)((value - min) / step);
-            if ((uint)code > ushort.MaxValue || min + code * step != value)
+            var value = source[cellIndex];
+            var code = (int)((value - minimum) / step);
+            if ((uint)code > ushort.MaxValue || minimum + code * step != value)
             {
                 return false;
             }
 
-            block[8 + i] = (byte)code;
-            block[8 + Cells + i] = (byte)(code >> 8);
+            block[8 + cellIndex] = (byte)code;
+            block[8 + Cells + cellIndex] = (byte)(code >> 8);
         }
 
         return true;

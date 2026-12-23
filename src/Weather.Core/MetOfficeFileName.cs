@@ -19,18 +19,18 @@ public sealed partial record MetOfficeFileName(string Path, DateTime ValidTime, 
 
     public static MetOfficeFileName? TryParse(string path)
     {
-        var m = Pattern().Match(System.IO.Path.GetFileName(path));
-        if (!m.Success
-            || !DateTime.TryParseExact(m.Groups["valid"].Value, "yyyyMMdd'T'HHmm'Z'", CultureInfo.InvariantCulture,
-                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var valid)
-            || !int.TryParse(m.Groups["h"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var hours)
-            || !int.TryParse(m.Groups["m"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var minutes)
-            || hours > (int.MaxValue - minutes) / 60)
+        var match = Pattern().Match(System.IO.Path.GetFileName(path));
+        if (!match.Success
+            || !DateTime.TryParseExact(match.Groups["valid"].Value, "yyyyMMdd'T'HHmm'Z'", CultureInfo.InvariantCulture,
+                DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var validTime)
+            || !int.TryParse(match.Groups["h"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var leadHours)
+            || !int.TryParse(match.Groups["m"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var leadMinutes)
+            || leadHours > (int.MaxValue - leadMinutes) / 60)
         {
             return null;
         }
 
-        return new MetOfficeFileName(path, valid, hours * 60 + minutes, m.Groups["param"].Value);
+        return new MetOfficeFileName(path, validTime, leadHours * 60 + leadMinutes, match.Groups["param"].Value);
     }
 
     public static DateTime ParseTime(string s) =>

@@ -108,11 +108,11 @@ internal sealed partial class Ingester(
         {
             var owner = Summaries.Last(s => s.Partitions.Contains(day));
             var partition = TileStore.PartitionNameFor(day);
-            var sw = Stopwatch.StartNew();
+            var freezeTimer = Stopwatch.StartNew();
             try
             {
                 await store.FreezePartitionAsync(day, ct);
-                LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
+                LogPartitionFrozen(partition, freezeTimer.ElapsedMilliseconds);
             }
             catch (Npgsql.NpgsqlException) when (!ct.IsCancellationRequested)
             {
@@ -121,7 +121,7 @@ internal sealed partial class Ingester(
             }
             finally
             {
-                owner.FreezeMs += sw.ElapsedMilliseconds;
+                owner.FreezeMs += freezeTimer.ElapsedMilliseconds;
             }
         }
     }
@@ -265,9 +265,9 @@ internal sealed partial class Ingester(
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();
-                var database = ex is Npgsql.NpgsqlException or TimeoutException;
-                summary.Fail(database);
-                if (database)
+                var isDatabaseFailure = ex is Npgsql.NpgsqlException or TimeoutException;
+                summary.Fail(isDatabaseFailure);
+                if (isDatabaseFailure)
                 {
                     await scheduling.CancelAsync();
                 }
@@ -317,25 +317,25 @@ internal sealed partial class Ingester(
         var definitions = plan.Runs.SelectMany(r => r.Files).DistinctBy(f => f.File.ParameterCode)
             .ToDictionary(f => f.File.ParameterCode, f => f.Info);
         var codes = definitions.Keys;
-        var known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
+        var known = await db.Parameters.AsNoTracking().Where(parameter => parameter.DatasetId == datasetId).ToDictionaryAsync(parameter => parameter.Code, ct);
         var missing = codes.Where(code => !known.ContainsKey(code)).Select(code => (code, definitions[code])).ToList();
         if (missing.Count > 0)
         {
             await store.InsertParametersIfMissingAsync(datasetId, missing, ct);
-            known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
+            known = await db.Parameters.AsNoTracking().Where(parameter => parameter.DatasetId == datasetId).ToDictionaryAsync(parameter => parameter.Code, ct);
         }
 
         foreach (var code in codes)
         {
-            var p = known[code];
-            var d = definitions[code];
-            if (!p.Matches(d))
+            var parameter = known[code];
+            var observedInfo = definitions[code];
+            if (!parameter.Matches(observedInfo))
             {
                 throw new InvalidDataException($"Stored metadata differs for {code}.");
             }
         }
 
-        return known.ToDictionary(p => p.Key, p => p.Value.Id);
+        return known.ToDictionary(parameter => parameter.Key, parameter => parameter.Value.Id);
     }
 
     private async Task RecordFailureAsync(int runId, MetOfficeFileName file, long sizeBytes, string error)

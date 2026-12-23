@@ -16,9 +16,9 @@ public static class TileCopyWriter
         TileFileWrite file, bool isStatic, TileBatch batch, CancellationToken ct)
     {
         var tiles = batch.Tiles;
-        for (var i = 0; i < tiles.Count; i++)
+        for (var tileIndex = 0; tileIndex < tiles.Count; tileIndex++)
         {
-            var t = tiles[i];
+            var tile = tiles[tileIndex];
             await importer.StartRowAsync(ct);
             if (!isStatic)
             {
@@ -28,10 +28,10 @@ public static class TileCopyWriter
             await importer.WriteAsync(file.ReferenceTime, NpgsqlDbType.TimestampTz, ct);
             await importer.WriteAsync(file.CoverageId, NpgsqlDbType.Smallint, ct);
             await importer.WriteAsync(file.ParameterId, NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(checked((short)t.TileY), NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(checked((short)t.TileX), NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(checked((short)t.LevelCount), NpgsqlDbType.Smallint, ct);
-            await importer.WriteAsync(t.Data, NpgsqlDbType.Bytea, ct);
+            await importer.WriteAsync(checked((short)tile.TileY), NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(checked((short)tile.TileX), NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(checked((short)tile.LevelCount), NpgsqlDbType.Smallint, ct);
+            await importer.WriteAsync(tile.Data, NpgsqlDbType.Bytea, ct);
         }
     }
 }

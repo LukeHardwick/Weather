@@ -79,22 +79,22 @@ public static class TileBuilder
     {
         var range = slab.Range;
         TileCodec.EnsureLittleEndian();
-        var tny = TileScheme.TileHeight;
-        var tnx = TileScheme.TileWidth;
+        var tileHeight = TileScheme.TileHeight;
+        var tileWidth = TileScheme.TileWidth;
         if (range.Rows < 0 || range.Cols < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(slab), "Cell range must not have negative dimensions.");
         }
 
-        var nLevels = slab.LevelCount;
-        if (range.Rows == 0 || range.Cols == 0 || nLevels == 0)
+        var levelCount = slab.LevelCount;
+        if (range.Rows == 0 || range.Cols == 0 || levelCount == 0)
         {
             return new TileBatch([], []);
         }
 
         if (range.I0 < 0 || range.J0 < 0
-            || range.I0 % tny != 0 || range.J0 % tnx != 0
-            || range.Rows % tny != 0 || range.Cols % tnx != 0)
+            || range.I0 % tileHeight != 0 || range.J0 % tileWidth != 0
+            || range.Rows % tileHeight != 0 || range.Cols % tileWidth != 0)
         {
             throw new ArgumentException("Cell range must be non-negative and aligned to whole tiles.", nameof(slab));
         }
@@ -105,45 +105,45 @@ public static class TileBuilder
             throw new ArgumentException($"Slab has {slab.CellsPerLevel} cells per level, expected {expectedCells}.", nameof(slab));
         }
 
-        var (ty0, ty1, tx0, tx1) = TileScheme.TileRange(range);
-        var tileCount = checked((ty1 - ty0 + 1) * (tx1 - tx0 + 1));
-        var rawBytes = checked(nLevels * tny * tnx * sizeof(float));
-        var tileBytes = checked(nLevels * TileCodec.BlockBytes);
+        var (firstTileY, lastTileY, firstTileX, lastTileX) = TileScheme.TileRange(range);
+        var tileCount = checked((lastTileY - firstTileY + 1) * (lastTileX - firstTileX + 1));
+        var rawTileBytes = checked(levelCount * tileHeight * tileWidth * sizeof(float));
+        var packedTileBytes = checked(levelCount * TileCodec.BlockBytes);
         Span<float> scratch = stackalloc float[TileCodec.Cells];
 
         var tiles = new BuiltTile[tileCount];
-        var buf = ArrayPool<byte>.Shared.Rent(checked(tileCount * tileBytes));
+        var tileBuffer = ArrayPool<byte>.Shared.Rent(checked(tileCount * packedTileBytes));
         try
         {
-            var idx = 0;
-            long bytes = 0;
-            var fallback = 0;
-            for (var ty = ty0; ty <= ty1; ty++)
+            var tileIndex = 0;
+            long totalBytes = 0;
+            var fallbackCount = 0;
+            for (var tileY = firstTileY; tileY <= lastTileY; tileY++)
             {
-                for (var tx = tx0; tx <= tx1; tx++)
+                for (var tileX = firstTileX; tileX <= lastTileX; tileX++)
                 {
-                    var r0 = ty * tny - range.I0;
-                    var c0 = tx * tnx - range.J0;
-                    var offset = idx * tileBytes;
-                    var data = buf.AsMemory(offset, tileBytes);
-                    if (!TileCodec.TryPack(slab, r0, c0, range.Cols, scratch, data.Span))
+                    var slabRow = tileY * tileHeight - range.I0;
+                    var slabColumn = tileX * tileWidth - range.J0;
+                    var byteOffset = tileIndex * packedTileBytes;
+                    var data = tileBuffer.AsMemory(byteOffset, packedTileBytes);
+                    if (!TileCodec.TryPack(slab, slabRow, slabColumn, range.Cols, scratch, data.Span))
                     {
-                        fallback++;
-                        data = new byte[rawBytes];
-                        TileCodec.WriteRaw(slab, r0, c0, range.Cols, data.Span);
+                        fallbackCount++;
+                        data = new byte[rawTileBytes];
+                        TileCodec.WriteRaw(slab, slabRow, slabColumn, range.Cols, data.Span);
                     }
 
-                    bytes += data.Length;
-                    tiles[idx] = new BuiltTile(ty, tx, nLevels, data);
-                    idx++;
+                    totalBytes += data.Length;
+                    tiles[tileIndex] = new BuiltTile(tileY, tileX, levelCount, data);
+                    tileIndex++;
                 }
             }
 
-            return new TileBatch(buf, tiles, bytes, fallback);
+            return new TileBatch(tileBuffer, tiles, totalBytes, fallbackCount);
         }
         catch
         {
-            ArrayPool<byte>.Shared.Return(buf);
+            ArrayPool<byte>.Shared.Return(tileBuffer);
             throw;
         }
     }

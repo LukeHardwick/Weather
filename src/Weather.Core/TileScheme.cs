@@ -30,22 +30,22 @@ public static class TileScheme
     /// </summary>
     public static void CopyLevelIntoArea(int tileY, int tileX, ReadOnlySpan<float> levelValues, CellRange area, Span<float> destination)
     {
-        var i0 = tileY * TileHeight;
-        var j0 = tileX * TileWidth;
-        var yStart = Math.Max(0, area.I0 - i0);
-        var yEnd = Math.Min(TileHeight, area.I1 - i0 + 1);
-        var xStart = Math.Max(0, area.J0 - j0);
-        var xCount = Math.Min(TileWidth, area.J1 - j0 + 1) - xStart;
-        if (xCount <= 0 || yStart >= yEnd)
+        var tileOriginRow = tileY * TileHeight;
+        var tileOriginColumn = tileX * TileWidth;
+        var firstRow = Math.Max(0, area.I0 - tileOriginRow);
+        var endRowExclusive = Math.Min(TileHeight, area.I1 - tileOriginRow + 1);
+        var firstColumn = Math.Max(0, area.J0 - tileOriginColumn);
+        var columnCount = Math.Min(TileWidth, area.J1 - tileOriginColumn + 1) - firstColumn;
+        if (columnCount <= 0 || firstRow >= endRowExclusive)
         {
             return;
         }
 
-        var dstCol = j0 + xStart - area.J0;
-        for (var y = yStart; y < yEnd; y++)
+        var destinationColumn = tileOriginColumn + firstColumn - area.J0;
+        for (var tileRow = firstRow; tileRow < endRowExclusive; tileRow++)
         {
-            levelValues.Slice(y * TileWidth + xStart, xCount)
-                .CopyTo(destination.Slice((i0 + y - area.I0) * area.Cols + dstCol, xCount));
+            levelValues.Slice(tileRow * TileWidth + firstColumn, columnCount)
+                .CopyTo(destination.Slice((tileOriginRow + tileRow - area.I0) * area.Cols + destinationColumn, columnCount));
         }
     }
 
@@ -78,9 +78,9 @@ public static class TileScheme
         }
 
         var bands = new List<CellRange>((range.Rows + bandRows - 1) / bandRows);
-        for (var i0 = range.I0; i0 <= range.I1; i0 += bandRows)
+        for (var firstBandRow = range.I0; firstBandRow <= range.I1; firstBandRow += bandRows)
         {
-            bands.Add(new CellRange(i0, Math.Min(range.I1, i0 + bandRows - 1), range.J0, range.J1));
+            bands.Add(new CellRange(firstBandRow, Math.Min(range.I1, firstBandRow + bandRows - 1), range.J0, range.J1));
         }
 
         return bands;

@@ -13,15 +13,15 @@ public sealed record CoverageLayout(Dataset Dataset, Coverage Coverage, CellRang
     public static async Task<CoverageLayout> LoadAsync(WeatherDbContext db, string coverageName, CancellationToken ct)
     {
         var dataset = await db.Datasets.AsNoTracking().Include(d => d.Grid).SingleAsync(d => d.Code == DefaultDatasetCode, ct);
-        var schemeRow = await db.TileSchemes.AsNoTracking().SingleAsync(s => s.GridId == dataset.GridId, ct);
+        var storedScheme = await db.TileSchemes.AsNoTracking().SingleAsync(s => s.GridId == dataset.GridId, ct);
         var coverage = await db.Coverages.AsNoTracking().SingleOrDefaultAsync(c => c.DatasetId == dataset.Id && c.Name == coverageName, ct)
             ?? throw new InvalidOperationException($"No coverage named '{coverageName}' for {DefaultDatasetCode}.");
-        var g = dataset.Grid;
-        if (g.Code != GlobalGrid.Code || g.LongitudeCount != GlobalGrid.LongitudeCount ||
-            g.LatitudeCount != GlobalGrid.LatitudeCount || g.OriginLatitude != GlobalGrid.OriginLatitude ||
-            g.OriginLongitude != GlobalGrid.OriginLongitude || g.LatitudeStep != GlobalGrid.LatitudeStep ||
-            g.LongitudeStep != GlobalGrid.LongitudeStep || schemeRow.TileWidth != TileScheme.TileWidth ||
-            schemeRow.TileHeight != TileScheme.TileHeight)
+        var storedGrid = dataset.Grid;
+        if (storedGrid.Code != GlobalGrid.Code || storedGrid.LongitudeCount != GlobalGrid.LongitudeCount ||
+            storedGrid.LatitudeCount != GlobalGrid.LatitudeCount || storedGrid.OriginLatitude != GlobalGrid.OriginLatitude ||
+            storedGrid.OriginLongitude != GlobalGrid.OriginLongitude || storedGrid.LatitudeStep != GlobalGrid.LatitudeStep ||
+            storedGrid.LongitudeStep != GlobalGrid.LongitudeStep || storedScheme.TileWidth != TileScheme.TileWidth ||
+            storedScheme.TileHeight != TileScheme.TileHeight)
         {
             throw new InvalidDataException("Unsupported stored grid or tile scheme.");
         }

@@ -16,17 +16,17 @@ public sealed class CoverageConfiguration : IEntityTypeConfiguration<Coverage>
             .HasForeignKey(x => x.DatasetId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        var ml = BoundingBox.MissionLand;
+        var missionLand = BoundingBox.MissionLand;
         builder.HasData(
             new Coverage
             {
                 Id = 1,
                 DatasetId = 1,
                 Name = "MissionLand",
-                MinLatitude = ml.MinLatitude,
-                MaxLatitude = ml.MaxLatitude,
-                MinLongitude = ml.MinLongitude,
-                MaxLongitude = ml.MaxLongitude
+                MinLatitude = missionLand.MinLatitude,
+                MaxLatitude = missionLand.MaxLatitude,
+                MinLongitude = missionLand.MinLongitude,
+                MaxLongitude = missionLand.MaxLongitude
             },
             new Coverage
             {
