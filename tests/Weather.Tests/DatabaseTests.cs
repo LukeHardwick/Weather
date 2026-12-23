@@ -257,8 +257,15 @@ public sealed class PartitionTests : IAsyncLifetime
         Assert.Equal(2, overwritten.Tiles);
         Assert.Equal(6152, overwritten.Bytes);
 
+        // A commit completed between preflight and the field lock. Do not rewrite the winning bytes.
+        var durable = new TileFileWrite(newerRunId, "newer.nc", 16, 1, paramId, newerRef, TestDigest, validTime);
+        var replay = await store.WriteDynamicFileAsync(durable, batch1, ct);
+        Assert.True(replay.Skipped);
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            store.WriteDynamicFileAsync(durable with { SourceSha256 = new string('B', 64) }, batch1, ct));
+
         // A metadata constraint failure after COPY rolls the whole replacement back.
-        var invalid = new TileFileWrite(newerRunId, "newer.nc", 23, 1, paramId, newerRef, "bad", validTime);
+        var invalid = new TileFileWrite(newerRunId, "newer.nc", 23, 1, paramId, newerRef, "bad", validTime, Correct: true);
         var rejected = await Assert.ThrowsAsync<PostgresException>(() => store.WriteDynamicFileAsync(invalid, batch1, ct));
         Assert.Equal(PostgresErrorCodes.CheckViolation, rejected.SqlState);
 

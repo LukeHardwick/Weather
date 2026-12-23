@@ -6,7 +6,6 @@ using Weather.Core;
 
 namespace Weather.Data;
 
-/// <summary>Start at band zero on every call. Each batch is borrowed until the iterator advances or closes.</summary>
 public delegate IEnumerable<TileBatch> ReadBatches(CancellationToken ct);
 
 /// <summary>Metadata identifying one NetCDF file being written to <c>tile</c> or <c>static_tile</c>.</summary>
@@ -19,10 +18,14 @@ public readonly record struct TileFileWrite(
     DateTime ReferenceTime,
     string SourceSha256,
     DateTime ValidTime = default,
-    int? IntervalSeconds = null);
+    int? IntervalSeconds = null,
+    bool Correct = false);
 
-/// <summary>Outcome of an atomic file write (<see cref="Written"/> is false when superseded by another run).</summary>
-public readonly record struct TileWriteResult(bool Written, int Tiles, long Bytes, int FallbackTiles, int Retries = 0);
+public sealed class UncertainCommitException(Exception cause)
+    : Exception("Field commit acknowledgement was lost. Replay the immutable selection.", cause);
+
+/// <summary>A committed field, superseded field or matching revision that finished after planning.</summary>
+public readonly record struct TileWriteResult(bool Written, int Tiles, long Bytes, int FallbackTiles, bool Skipped = false);
 
 /// <summary>
 /// Data-layer operations on the partitioned <c>tile</c> table, <c>static_tile</c>, and ingest bookkeeping
@@ -190,66 +193,47 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         ReadBatches readBatches,
         CancellationToken ct)
     {
-        // A transient disconnect during COMMIT can mean either success or rollback.
-        // Serialize with any still-finishing attempt before inspecting its durable outcome.
-        TileWriteResult? committing = null;
-        const int maxAttempts = 3;
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                await using var conn = await dataSource.OpenConnectionAsync(ct);
-                await using var tx = await conn.BeginTransactionAsync(ct);
-                await using var gate = new NpgsqlCommand(
-                    "SET LOCAL synchronous_commit = on; SELECT pg_advisory_xact_lock(3, hashtext(@slot))", conn, tx);
-                gate.Parameters.AddWithValue("slot", FormattableString.Invariant(
-                    $"{target.CoverageId}:{target.ParameterId}:{(isStatic ? 0 : target.ValidTime.Ticks)}"));
-                await gate.ExecuteNonQueryAsync(ct);
+        await using var conn = await dataSource.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var gate = new NpgsqlCommand(
+            "SET LOCAL synchronous_commit = on; SELECT pg_advisory_xact_lock(3, hashtext(@slot))", conn, tx);
+        gate.Parameters.AddWithValue("slot", FormattableString.Invariant(
+            $"{target.CoverageId}:{target.ParameterId}:{(isStatic ? 0 : target.ValidTime.Ticks)}"));
+        await gate.ExecuteNonQueryAsync(ct);
 
-                if (committing is { } previous && await WasCommittedAsync(conn, tx, target, isStatic, previous, ct))
-                {
-                    return previous with { Retries = attempt };
-                }
-
-                if (attempt == maxAttempts)
-                {
-                    throw new NpgsqlException("Could not confirm the final field commit. Replay the source.");
-                }
-
-                committing = null;
-                var result = await StageFieldAsync(conn, tx, target, isStatic, readBatches, ct);
-                await RecordOutcomeAsync(conn, tx, target.RunId, target.FileName, target.SizeBytes,
-                    result.Written ? FileOutcome.Ok : FileOutcome.Superseded, null, target.SourceSha256, ct);
-                committing = result;
-                await tx.CommitAsync(ct);
-                return result with { Retries = attempt };
-            }
-            catch (NpgsqlException ex) when (ex.IsTransient && !ct.IsCancellationRequested &&
-                (attempt + 1 < maxAttempts || (attempt + 1 == maxAttempts && committing.HasValue)))
-            {
-                await Task.Delay(100 << attempt, ct);
-            }
-        }
-    }
-
-    private static async Task<bool> WasCommittedAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
-        TileFileWrite file, bool isStatic, TileWriteResult previous, CancellationToken ct)
-    {
+        // A previous writer may have lost its connection while COMMIT was still finishing.
+        // Read in a new statement after acquiring the lock for a fresh READ COMMITTED snapshot.
         await using var check = new NpgsqlCommand("""
-            SELECT status FROM ingested_file WHERE run_id = $1 AND file_name = $2 AND source_sha256 = $3
+            SELECT source_sha256 FROM ingested_file
+            WHERE run_id = $1 AND file_name = $2 AND status IN ('ok', 'superseded')
             """, conn, tx);
-        check.Parameters.AddWithValue(file.RunId);
-        check.Parameters.AddWithValue(file.FileName);
-        check.Parameters.AddWithValue(file.SourceSha256);
-        if (await check.ExecuteScalarAsync(ct) is not string status)
+        check.Parameters.AddWithValue(target.RunId);
+        check.Parameters.AddWithValue(target.FileName);
+        if (await check.ExecuteScalarAsync(ct) is string previous)
         {
-            return false;
+            if (previous == target.SourceSha256)
+            {
+                return new(false, 0, 0, 0, Skipped: true);
+            }
+
+            if (!target.Correct)
+            {
+                throw new InvalidDataException("A different revision finished after planning. Review before using --correct.");
+            }
         }
 
-        var owner = await GetOwnerAsync(conn, tx, file, isStatic, ct);
-        return previous.Written
-            ? status == FileOutcome.Ok && owner == file.ReferenceTime
-            : status == FileOutcome.Superseded && IsSuperseded(isStatic, owner, file.ReferenceTime);
+        var result = await StageFieldAsync(conn, tx, target, isStatic, readBatches, ct);
+        await RecordOutcomeAsync(conn, tx, target.RunId, target.FileName, target.SizeBytes, result.Written ? FileOutcome.Ok : FileOutcome.Superseded, null, target.SourceSha256, ct);
+        try
+        {
+            await tx.CommitAsync(ct);
+        }
+        catch (Exception ex) when (ex is not PostgresException)
+        {
+            throw new UncertainCommitException(ex);
+        }
+
+        return result;
     }
 
     private static async Task<DateTime?> GetOwnerAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
