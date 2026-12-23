@@ -4,7 +4,7 @@ using Weather.Data;
 
 namespace Weather.Ingest;
 
-internal sealed record PendingFile(MetOfficeFileName File, SourceRevision Revision)
+internal sealed record PendingFile(MetOfficeFileName File, SourceRevision Revision, int LevelCount)
 {
     public FieldDefinition Definition => DatasetDefinition.Current.Parameters[File.ParameterCode];
 }
@@ -15,11 +15,11 @@ internal sealed class FileProcessor(TileStore store)
         PendingFile item, ModelRun run, CoverageLayout layout, short parameterId,
         SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
     {
-        var (file, revision) = item;
+        var (file, revision, levels) = item;
         var field = item.Definition;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
             layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds);
-        var bands = layout.Scheme.SplitBands(layout.Range, field.LevelCount);
+        var bands = layout.Scheme.SplitBands(layout.Range, levels);
         var read = new Stopwatch();
         var encode = new Stopwatch();
         revision.Stamp.Check(file.Path);

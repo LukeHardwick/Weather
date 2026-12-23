@@ -30,7 +30,10 @@ public sealed record FieldInfo(
     LevelType LevelType,
     float[] Levels,
     int Ny,
-    int Nx);
+    int Nx)
+{
+    public int LevelCount => Math.Max(1, Levels.Length);
+}
 
 /// <summary>
 /// A cropped block of one field backed by a single pooled float buffer.
@@ -104,6 +107,11 @@ public static class NetCdfFieldReader
             ?? throw new InvalidDataException("No gridded data variable found.");
 
         var dims = dataset.Space.Dimensions;
+        if (dims.Length is not (2 or 3) || dims[^2] > int.MaxValue || dims[^1] > int.MaxValue)
+        {
+            throw new InvalidDataException("Unsupported field dimensions.");
+        }
+
         var levelType = LevelType.SingleLevel;
         float[] levels = [];
         if (dims.Length == 3)
@@ -171,7 +179,7 @@ public static class NetCdfFieldReader
         }
 
         var dataset = (NativeDataset)file.Dataset(info.VariableName);
-        var nLevels = Math.Max(1, info.Levels.Length);
+        var nLevels = info.LevelCount;
         var cells = checked(range.Rows * range.Cols);
         var totalFloats = checked(nLevels * cells);
 

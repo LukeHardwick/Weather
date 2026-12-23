@@ -39,7 +39,7 @@ internal sealed partial class Ingester(
 
         foreach (var run in plan.Runs)
         {
-            var levels = run.Files.Max(f => DatasetDefinition.Current.Parameters[f.ParameterCode].LevelCount);
+            var levels = run.Files.Max(f => plan.Fields[f.ParameterCode].LevelCount);
             var budget = WorkerBudget.For(layout, levels, _options.EffectiveConcurrency, writerLimit);
             var summary = new IngestSummary(run, run.Files.Sum(f => plan.Revisions[f.Path].Stamp.Length),
                 budget.Decoders, budget.Writers);
@@ -95,7 +95,7 @@ internal sealed partial class Ingester(
                 if (!outcomes.TryGetValue(Path.GetFileName(file.Path), out var previous)
                     || revision.ShouldWrite(previous.SourceSha256, scope.Correct, file.Path))
                 {
-                    files.Add(new PendingFile(file, revision));
+                    files.Add(new PendingFile(file, revision, plan.Fields[file.ParameterCode].LevelCount));
                 }
             }
         }
@@ -302,8 +302,8 @@ internal sealed partial class Ingester(
     private async Task<Dictionary<string, short>> RegisterParametersAsync(
         WeatherDbContext db, short datasetId, InputPlan plan, CancellationToken ct)
     {
-        var definitions = DatasetDefinition.Current.Parameters;
-        var codes = plan.Runs.SelectMany(r => r.Files).Select(f => f.ParameterCode).Distinct().ToArray();
+        var definitions = plan.Fields;
+        var codes = definitions.Keys;
         var known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
         var missing = codes.Where(code => !known.ContainsKey(code)).Select(code => (code, definitions[code])).ToList();
         if (missing.Count > 0)
@@ -316,8 +316,7 @@ internal sealed partial class Ingester(
         {
             var p = known[code];
             var d = definitions[code];
-            if (p.VariableName != d.VariableName || p.StandardName != (d.StandardName ?? d.LongName) ||
-                p.Units != d.Units || p.CellMethods != d.CellMethods || p.LevelType != d.LevelType || !p.Levels.SequenceEqual(d.Levels))
+            if (!p.Matches(d))
             {
                 throw new InvalidDataException($"Stored metadata differs for {code}.");
             }

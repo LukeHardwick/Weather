@@ -56,7 +56,7 @@ internal sealed record SourceRevision(FileStamp Stamp, string Sha256)
 }
 
 internal sealed record InputPlan(ImmutableArray<RunPlan> Runs, ImmutableDictionary<string, SourceRevision> Revisions,
-    TimeSpan MetadataTime, TimeSpan DigestTime);
+    ImmutableDictionary<string, FieldInfo> Fields, TimeSpan MetadataTime, TimeSpan DigestTime);
 
 internal static class InputPlanner
 {
@@ -199,6 +199,7 @@ internal static class InputPlanner
     {
         var runs = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
         var files = runs.SelectMany(r => r.Files).ToArray();
+        var fields = new ConcurrentDictionary<string, ObservedField>();
         var stamps = new ConcurrentDictionary<string, FileStamp>();
         var revisions = new ConcurrentDictionary<string, SourceRevision>();
         var issues = new ConcurrentBag<InputIssue>();
@@ -206,9 +207,10 @@ internal static class InputPlanner
         var timer = Stopwatch.StartNew();
         await InspectFilesAsync(false);
         var metadata = timer.Elapsed;
+        var definitions = fields.ToImmutableDictionary(p => p.Key, p => p.Value.Info);
         timer.Restart();
         await InspectFilesAsync(true);
-        return new(runs, revisions.ToImmutableDictionary(), metadata, timer.Elapsed);
+        return new(runs, revisions.ToImmutableDictionary(), definitions, metadata, timer.Elapsed);
 
         async Task InspectFilesAsync(bool hash)
         {
@@ -234,7 +236,12 @@ internal static class InputPlanner
                     }
                     else
                     {
-                        NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
+                        var observed = NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
+                        if (!fields.GetOrAdd(file.ParameterCode, observed).Matches(observed))
+                        {
+                            throw new InvalidDataException($"Inconsistent metadata for {file.ParameterCode}.");
+                        }
+
                         stamps[path] = stamp;
                     }
 
