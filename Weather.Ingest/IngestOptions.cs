@@ -12,6 +12,7 @@ namespace Weather.Ingest;
 public sealed class IngestOptions : IValidatableObject
 {
     public const string Section = "Ingest";
+    internal const int ForecastHorizonHours = 7 * 24;
 
     /// <summary>Name of a row in the coverage table, e.g. MissionLand or World.</summary>
     [Required]
@@ -26,11 +27,11 @@ public sealed class IngestOptions : IValidatableObject
     /// Set to 1 in appsettings.json to avoid T+0 gaps on the 10 interval/accumulated parameters and model spin-up.
     /// Static parameters (<c>height_of_orography</c>) are always carved out from T+0.
     /// </summary>
-    [Range(0, 168)]
+    [Range(0, ForecastHorizonHours)]
     public int? MinLeadHours { get; set; }
 
     /// <summary>Skip dynamic files with a longer lead time (hours); null loads every lead found.</summary>
-    [Range(0, 168)]
+    [Range(0, ForecastHorizonHours)]
     public int? MaxLeadHours { get; set; }
 
     /// <summary>Parameter codes to load; empty loads all.</summary>

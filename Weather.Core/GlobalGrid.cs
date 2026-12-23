@@ -9,10 +9,12 @@ public static class GlobalGrid
     public const string Code = "metoffice-global-10km";
     public const int LongitudeCount = 2560;
     public const int LatitudeCount = 1920;
-    public const double OriginLongitude = -179.9296875;
-    public const double OriginLatitude = -89.953125;
-    public const double LongitudeStep = 0.140625;
-    public const double LatitudeStep = 0.09375;
+    public const double LongitudeStep = 360d / LongitudeCount;
+    public const double LatitudeStep = 180d / LatitudeCount;
+
+    // NetCDF coordinates mark cell centres, half a step inside the western and southern edges.
+    public const double OriginLongitude = -180 + LongitudeStep / 2;
+    public const double OriginLatitude = -90 + LatitudeStep / 2;
 
     public static double Lat(int i) => OriginLatitude + i * LatitudeStep;
     public static double Lon(int j) => OriginLongitude + j * LongitudeStep;
@@ -26,10 +28,12 @@ public static class GlobalGrid
             throw new ArgumentOutOfRangeException(nameof(box), "Bounding box coordinates must be finite.");
         }
 
-        var firstRow = (int)Math.Ceiling((box.MinLatitude - OriginLatitude) / LatitudeStep - 1e-9);
-        var lastRow = (int)Math.Floor((box.MaxLatitude - OriginLatitude) / LatitudeStep + 1e-9);
-        var firstColumn = (int)Math.Ceiling((box.MinLongitude - OriginLongitude) / LongitudeStep - 1e-9);
-        var lastColumn = (int)Math.Floor((box.MaxLongitude - OriginLongitude) / LongitudeStep + 1e-9);
+        // Allow for rounding when a box edge passes exactly through a cell centre.
+        const double CellTolerance = 1e-9;
+        var firstRow = (int)Math.Ceiling((box.MinLatitude - OriginLatitude) / LatitudeStep - CellTolerance);
+        var lastRow = (int)Math.Floor((box.MaxLatitude - OriginLatitude) / LatitudeStep + CellTolerance);
+        var firstColumn = (int)Math.Ceiling((box.MinLongitude - OriginLongitude) / LongitudeStep - CellTolerance);
+        var lastColumn = (int)Math.Floor((box.MaxLongitude - OriginLongitude) / LongitudeStep + CellTolerance);
         return new CellRange(Math.Max(0, firstRow), Math.Min(LatitudeCount - 1, lastRow), Math.Max(0, firstColumn), Math.Min(LongitudeCount - 1, lastColumn));
     }
 }

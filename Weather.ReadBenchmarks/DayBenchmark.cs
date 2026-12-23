@@ -104,7 +104,10 @@ internal static class DayBenchmark
             """);
         await using var rows = await stats.ExecuteReaderAsync();
         await rows.ReadAsync();
-        if (rows.GetInt64(0) != cycle * 24320 + 80)
+        // MissionLand covers 10 × 8 tiles. Each run adds 304 forecasts. Terrain is stored once.
+        const int TilesPerField = 10 * 8;
+        const int ForecastsPerRun = 304;
+        if (rows.GetInt64(0) != (cycle * ForecastsPerRun + 1) * TilesPerField)
         {
             throw new InvalidDataException($"Unexpected tile count after {runDirectory.Name}");
         }

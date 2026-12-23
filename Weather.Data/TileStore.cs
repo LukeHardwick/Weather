@@ -33,7 +33,9 @@ public readonly record struct TileWriteResult(bool Written, int Tiles, long Byte
 /// </summary>
 public sealed class TileStore(NpgsqlDataSource dataSource)
 {
+    // PostgreSQL advisory lock keys use 1 for coverage, 2 for partition creation and 3 for field publication.
     private const int CoverageLockNamespace = 1;
+    private const int MaxConcurrentWriters = 4;
 
     // Leave one connection for the coverage lock. Metadata work runs outside the COPY loop.
     public int WriterLimit { get; } = GetWriterLimit(dataSource);
@@ -43,7 +45,7 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
         var pool = new NpgsqlConnectionStringBuilder(source.ConnectionString);
         if (!pool.Pooling)
         {
-            return 4;
+            return MaxConcurrentWriters;
         }
 
         if (pool.MaxPoolSize < 2)
@@ -51,7 +53,7 @@ public sealed class TileStore(NpgsqlDataSource dataSource)
             throw new InvalidOperationException("Ingest requires at least two database connections.");
         }
 
-        return Math.Min(4, pool.MaxPoolSize - 1);
+        return Math.Min(MaxConcurrentWriters, pool.MaxPoolSize - 1);
     }
 
     private const string UpsertFileSql = """

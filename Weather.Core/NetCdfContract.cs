@@ -40,11 +40,14 @@ public static class NetCdfContract
     public static ObservedField Validate(Stream stream, MetOfficeFileName key, FieldDefinition expected)
     {
         // PureHDF can read metadata even if the last data chunks have not arrived.
-        Span<byte> header = stackalloc byte[36];
+        // HDF5 v2/v3 superblocks store the offset size, length size and status flags at bytes 9–11.
+        // With eight-byte addresses the end-of-file address starts at byte 28.
+        const int EndOfFileOffset = 28;
+        Span<byte> header = stackalloc byte[EndOfFileOffset + sizeof(ulong)];
         stream.ReadExactly(header);
         Require(header[0] == 0x89 && header[1..8].SequenceEqual("HDF\r\n\u001a\n"u8) && header[8] is 2 or 3 &&
             header[9] == 8 && header[10] == 8 && header[11] == 0, "unsupported or unclosed HDF5 superblock");
-        Require(BinaryPrimitives.ReadUInt64LittleEndian(header[28..]) == (ulong)stream.Length, "truncated or extended HDF5 file");
+        Require(BinaryPrimitives.ReadUInt64LittleEndian(header[EndOfFileOffset..]) == (ulong)stream.Length, "truncated or extended HDF5 file");
         stream.Position = 0;
         using var file = H5File.Open(stream, leaveOpen: true);
         var info = NetCdfFieldReader.ReadInfo(file);

@@ -65,10 +65,11 @@ public static class TileScheme
     {
         var bytesPerTileRow = (long)Math.Max(1, levelCount) * TileHeight * range.Cols * sizeof(float);
         var tileRowsPerBand = (int)Math.Max(1, maxBandBytes / bytesPerTileRow);
-        if (tileRowsPerBand * TileHeight >= 128)
+        const int NetCdfChunkRows = 128;
+        const int TileRowsPerChunk = NetCdfChunkRows / TileHeight;
+        if (tileRowsPerBand >= TileRowsPerChunk)
         {
-            var chunkTileRows = 128 / TileHeight;
-            tileRowsPerBand = tileRowsPerBand / chunkTileRows * chunkTileRows;
+            tileRowsPerBand -= tileRowsPerBand % TileRowsPerChunk;
         }
 
         var bandRows = tileRowsPerBand * TileHeight;

@@ -100,7 +100,7 @@ internal static class InputPlanner
             }
 
             var file = MetOfficeFileName.TryParse(path);
-            if (file is null || file.LeadMinutes % 60 != 0 || file.LeadHours > 168 ||
+            if (file is null || file.LeadMinutes % 60 != 0 || file.LeadHours > IngestOptions.ForecastHorizonHours ||
                 file.ValidTime.Ticks < TimeSpan.FromMinutes(file.LeadMinutes).Ticks ||
                 name != DatasetDefinition.FileName(file.ReferenceTime, file.LeadHours, file.ParameterCode))
             {
@@ -239,6 +239,7 @@ internal static class InputPlanner
         {
             var file = files[index];
             var stamp = FileStamp.Read(file.Path);
+            // Give a recent copy time to change its size or timestamp before the first stability check.
             if (stamp.Modified > DateTime.UtcNow.AddSeconds(-1))
             {
                 await Task.Delay(250, token);

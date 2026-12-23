@@ -11,7 +11,8 @@ namespace Weather.Core;
 public readonly ref struct TileCodec
 {
     internal const int Cells = TileScheme.Cells;
-    public const int BlockBytes = 8 + 2 * Cells;
+    private const int HeaderBytes = 2 * sizeof(float); // Minimum followed by step.
+    public const int BlockBytes = HeaderBytes + sizeof(ushort) * Cells;
     private readonly ReadOnlySpan<byte> _data;
     private readonly int _stride;
 
@@ -52,10 +53,11 @@ public readonly ref struct TileCodec
             return MemoryMarshal.Cast<byte, float>(block)[index];
         }
 
-        return BitConverter.ToSingle(block) + BitConverter.ToSingle(block[4..]) * Code(block, index);
+        return BitConverter.ToSingle(block) + BitConverter.ToSingle(block[sizeof(float)..]) * Code(block, index);
     }
 
-    private static int Code(ReadOnlySpan<byte> block, int cellIndex) => block[8 + cellIndex] | (block[8 + Cells + cellIndex] << 8);
+    private static int Code(ReadOnlySpan<byte> block, int cellIndex) =>
+        block[HeaderBytes + cellIndex] | (block[HeaderBytes + Cells + cellIndex] << 8);
 
     public void DecodeLevel(int level, scoped Span<float> destination)
     {
@@ -68,7 +70,7 @@ public readonly ref struct TileCodec
         }
 
         var minimum = BitConverter.ToSingle(block);
-        var step = BitConverter.ToSingle(block[4..]);
+        var step = BitConverter.ToSingle(block[sizeof(float)..]);
         for (var cellIndex = 0; cellIndex < Cells; cellIndex++)
         {
             output[cellIndex] = minimum + step * Code(block, cellIndex);
@@ -137,14 +139,16 @@ public readonly ref struct TileCodec
                 var biasedExponent = (bits >> 23) & 255;
                 // The lowest set bit gives the finest required power-of-two unit.
                 var significand = (bits & 0x7fffff) | (biasedExponent == 0 ? 0 : 1 << 23);
-                stepExponent = Math.Min(stepExponent, Math.Max(1, biasedExponent) - 150 + BitOperations.TrailingZeroCount(significand));
+                // Remove the float32 exponent bias and the 23 fraction bits. Subnormals use exponent 1.
+                var unitExponent = Math.Max(1, biasedExponent) - 127 - 23;
+                stepExponent = Math.Min(stepExponent, unitExponent + BitOperations.TrailingZeroCount(significand));
             }
         }
 
         minimum = minimum == 0 ? 0f : minimum;
         var step = stepExponent == int.MaxValue ? 1f : MathF.ScaleB(1f, stepExponent);
         BitConverter.TryWriteBytes(block, minimum);
-        BitConverter.TryWriteBytes(block[4..], step);
+        BitConverter.TryWriteBytes(block[sizeof(float)..], step);
         for (var cellIndex = 0; cellIndex < Cells; cellIndex++)
         {
             var value = source[cellIndex];
@@ -154,8 +158,8 @@ public readonly ref struct TileCodec
                 return false;
             }
 
-            block[8 + cellIndex] = (byte)code;
-            block[8 + Cells + cellIndex] = (byte)(code >> 8);
+            block[HeaderBytes + cellIndex] = (byte)code;
+            block[HeaderBytes + Cells + cellIndex] = (byte)(code >> 8);
         }
 
         return true;
