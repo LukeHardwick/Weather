@@ -4,5 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Weather.Data/Weather.Data.csproj" />
+    <ProjectReference Include="../Weather.Api/Weather.Api.csproj" />
   </ItemGroup>
 </Project>

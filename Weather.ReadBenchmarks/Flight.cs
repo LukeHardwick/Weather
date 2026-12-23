@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Weather.Api;
 using Weather.Core;
 using Weather.Data;
 
@@ -8,6 +11,7 @@ namespace Weather.ReadBenchmarks;
 
 internal static class Flight
 {
+    private const double Latitude = 30;
     private const int RefreshSeconds = 30;
     private const int FlightMinutes = 90;
     private const int Requests = FlightMinutes * 60 / RefreshSeconds;
@@ -16,9 +20,9 @@ internal static class Flight
     private static readonly float[] PressuresPa = [25000, 30000];
     private readonly record struct Key(short Parameter, DateTime Time, int Y, int X);
     private sealed record Chunk(string Digest, float[][] Values);
-    private sealed record Frame(CellRange Area, DateTime Hour);
+    private sealed record Frame(CellRange Area, DateTime Hour, double Longitude);
 
-    public static async Task RunAsync(NpgsqlDataSource source)
+    public static async Task RunAsync(NpgsqlDataSource source, bool singleCell)
     {
         await using var db = Fixture.Open(source);
         var layout = await CoverageLayout.LoadAsync(db, "MissionLand", CancellationToken.None);
@@ -31,6 +35,12 @@ internal static class Flight
 
         var frames = Enumerable.Range(0, Requests).Select(refreshIndex => Route(refreshIndex)).ToArray();
         var expected = ReadSource(fields.Values, frames);
+        if (singleCell)
+        {
+            await MeasureCellsAsync(source, fields, frames, expected);
+            return;
+        }
+
         await using var connection = await source.OpenConnectionAsync();
         foreach (var reuse in new[] { false, true })
         {
@@ -40,7 +50,6 @@ internal static class Flight
 
     private static Frame Route(int refreshIndex)
     {
-        const double Latitude = 30;
         const double StartLongitude = -57;
         const double HalfBoxKm = 100d / 2;
         const double CruiseKnots = 450;
@@ -55,7 +64,7 @@ internal static class Flight
         // Start at 05:15 UTC so the flight crosses the 06Z forecast boundary.
         var timeOfDay = new TimeSpan(5, 15, 0) + elapsed;
         var firstForecastHour = Fixture.Start.AddHours(Math.Floor(timeOfDay.TotalHours));
-        return new(GlobalGrid.RangeFor(box), firstForecastHour);
+        return new(GlobalGrid.RangeFor(box), firstForecastHour, longitude);
     }
 
     // Read a strip once per parameter and hour. Only source comparison uses this oracle.
@@ -111,7 +120,7 @@ internal static class Flight
         var previousBounds = (Y0: 0, Y1: -1, X0: 0, X1: -1);
         for (var refreshIndex = -1; refreshIndex < frames.Length; refreshIndex++)
         {
-            var (area, firstForecastHour) = frames[Math.Max(refreshIndex, 0)];
+            var (area, firstForecastHour, _) = frames[Math.Max(refreshIndex, 0)];
             var start = Stopwatch.GetTimestamp();
             var bounds = TileScheme.TileRange(area);
             command.Parameters.Clear();
@@ -207,9 +216,91 @@ internal static class Flight
             }
         }
 
+        Report($"reuse={reuse}", latenciesMs, $"fetched={fetched} reused={reused} payload={payloadBytes} bytes");
+    }
+
+    private sealed class CountingStore(FlightStore store) : IFlightStore
+    {
+        public int Loads { get; private set; }
+
+        public Task<PublishedHour[]> GetHoursAsync(DateTime first, CancellationToken ct) => store.GetHoursAsync(first, ct);
+
+        public ValueTask<FlightTile> LoadAsync(PublishedHour hour, int y, int x, CancellationToken ct)
+        {
+            Loads++;
+            return store.LoadAsync(hour, y, x, ct);
+        }
+    }
+
+    private static async Task MeasureCellsAsync(NpgsqlDataSource source, Dictionary<short, Parameter> fields,
+        Frame[] frames, Dictionary<(short, DateTime, int), float[]> expected)
+    {
+        var ids = fields.Values.ToDictionary(f => f.Code, f => f.Id);
+        var services = new ServiceCollection();
+        services.AddPooledDbContextFactory<WeatherDbContext>(options => WeatherDbContext.Configure(options, source));
+        services.AddHybridCache();
+        await using var provider = services.BuildServiceProvider();
+        var store = new CountingStore(new FlightStore(provider.GetRequiredService<IDbContextFactory<WeatherDbContext>>()));
+        var cached = new FlightForecasts(store, provider.GetRequiredService<HybridCache>());
+
+        // Disable local caching only in the comparison provider. Both modes use the same EF queries.
+        var baseline = new ServiceCollection();
+        baseline.AddHybridCache(o => o.DefaultEntryOptions = new() { Flags = HybridCacheEntryFlags.DisableLocalCache });
+        await using var uncached = baseline.BuildServiceProvider();
+        var direct = new FlightForecasts(store, uncached.GetRequiredService<HybridCache>());
+        var first = frames[0];
+        await direct.ReadAsync(GridCell.At(Latitude, first.Longitude)!.Value, first.Hour, CancellationToken.None);
+        var stripWidth = frames[^1].Area.J1 - first.Area.J0 + 1;
+        foreach (var (mode, query) in new[] { ("uncached", direct), ("hybrid", cached), ("replay", cached) })
+        {
+            var latenciesMs = new List<double>();
+            var initialLoads = store.Loads;
+            foreach (var frame in frames)
+            {
+                var start = Stopwatch.GetTimestamp();
+                var cell = GridCell.At(Latitude, frame.Longitude) ?? throw new InvalidDataException("Outside MissionLand.");
+                var forecast = await query.ReadAsync(cell, frame.Hour, CancellationToken.None)
+                    ?? throw new InvalidDataException("Incomplete forecast.");
+                latenciesMs.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+
+                var offset = (cell.Row - first.Area.I0) * stripWidth + cell.Column - first.Area.J0;
+                var actual = forecast.Readings.ToDictionary(r => (ids[r.Code], r.ValidTime, r.PressurePa));
+                if (actual.Count != Codes.Length * PressuresPa.Length * 2)
+                {
+                    throw new InvalidDataException("Unexpected reading count.");
+                }
+
+                foreach (var ((id, time, pressure), values) in expected)
+                {
+                    if (time != frame.Hour && time != frame.Hour.AddHours(1))
+                    {
+                        continue;
+                    }
+
+                    var reading = actual[(id, time, (int)PressuresPa[pressure])];
+                    var value = values[offset];
+                    if (BitConverter.SingleToInt32Bits(reading.Value) != BitConverter.SingleToInt32Bits(value == 0 ? 0f : value))
+                    {
+                        throw new InvalidDataException($"Cell mismatch at {cell} for {reading.Code} at {time:O}.");
+                    }
+                }
+            }
+
+            var loads = store.Loads - initialLoads;
+            if (mode == "uncached" && loads != 2 * frames.Length)
+            {
+                throw new InvalidDataException("Baseline unexpectedly reused tiles.");
+            }
+
+            Report(mode, latenciesMs, $"tile-hour loads={loads}");
+        }
+    }
+
+    private static void Report(string mode, List<double> latenciesMs, string counts)
+    {
         latenciesMs.Sort();
         double Percentile(double percentile) => latenciesMs[(int)Math.Ceiling(latenciesMs.Count * percentile) - 1];
-        Console.WriteLine($"reuse={reuse} requests={latenciesMs.Count} p50={Percentile(0.50):F3}ms p95={Percentile(0.95):F3}ms " +
-            $"p99={Percentile(0.99):F3}ms fetched={fetched} reused={reused} payload={payloadBytes} bytes");
+        Console.WriteLine($"{mode} requests={latenciesMs.Count} p50={Percentile(0.50):F3}ms p95={Percentile(0.95):F3}ms " +
+            $"p99={Percentile(0.99):F3}ms {counts}");
     }
 }

@@ -15,6 +15,7 @@ public sealed class Tile
     public short TileY { get; set; }
     public short TileX { get; set; }
     public short LevelCount { get; set; }
+    public FieldAvailability Availability { get; set; } = null!;
 
     /// <summary>Little-endian packed levels or whole-tile float32. Read with Weather.Core.TileCodec.</summary>
     public byte[] Data { get; set; } = [];

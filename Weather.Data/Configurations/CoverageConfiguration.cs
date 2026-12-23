@@ -11,7 +11,7 @@ public sealed class CoverageConfiguration : IEntityTypeConfiguration<Coverage>
         builder.ToTable("coverage", t => t.HasCheckConstraint("ck_coverage",
             "min_latitude >= -90 AND max_latitude <= 90 AND min_latitude <= max_latitude AND min_longitude >= -180 AND max_longitude <= 180 AND min_longitude <= max_longitude"));
         builder.HasIndex(x => new { x.DatasetId, x.Name }).IsUnique();
-        builder.HasOne<Dataset>()
+        builder.HasOne(x => x.Dataset)
             .WithMany()
             .HasForeignKey(x => x.DatasetId)
             .OnDelete(DeleteBehavior.Restrict);

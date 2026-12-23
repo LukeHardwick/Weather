@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="Weather.Api/Weather.Api.csproj" />
   <Project Path="Weather.Core/Weather.Core.csproj" />
   <Project Path="Weather.Data/Weather.Data.csproj" />
   <Project Path="Weather.Ingest/Weather.Ingest.csproj" />

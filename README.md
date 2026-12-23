@@ -20,6 +20,7 @@ Open `Weather.slnx` in Visual Studio. Each project has its own folder beside the
 | `Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder. No database code. |
 | `Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, `CoverageLayout`, migrations, `TileStore`, binary COPY writer. |
 | `Weather.Ingest` | Command-line ingester and band-streaming verifier. |
+| `Weather.Api` | [Flight forecast example](#flight-forecast-api) using EF Core and Microsoft HybridCache. |
 | `Weather.Tests` | Unit tests, plus PostgreSQL `PartitionTests` (skipped without a connection string). |
 | `Weather.Benchmarks` | NetCDF, tile encoding and allocation measurements. |
 | `Weather.ReadBenchmarks` | Four-run fixture and source-checked reads. |
@@ -241,6 +242,43 @@ With a Release build, Python 3, psql and the real 2 December drops, run `python3
 
 The Release test runner can also be invoked directly with `dotnet Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
 
+## Flight forecast API
+
+After loading MissionLand, use the same `ConnectionStrings__Weather` setting and start the local example.
+
+```sh
+dotnet run -c Release --project Weather.Api -- --urls http://127.0.0.1:5187
+```
+
+In another terminal, request the grid cell containing the aircraft. Supply a timestamp with a UTC offset or `Z`.
+
+```sh
+curl 'http://127.0.0.1:5187/forecast?latitude=30&longitude=-57&at=2026-12-02T05:15:00Z'
+```
+
+The [GET endpoint](Weather.Api/Program.cs) returns the cell centre in `cellLatitude` and
+`cellLongitude` and 16 scalar `readings`. For this example the centre is 30.046875° N,
+57.0234375° W. The response covers 05Z and 06Z, with temperature, relative humidity,
+wind speed and wind direction at 25,000 and 30,000 Pa. Each reading carries the parameter
+code, source units, pressure, value, valid time and winning reference time.
+
+* The position must be within MissionLand, including its edges. On an internal grid line
+  the cell immediately north or east wins. Coordinates outside the coverage return 400.
+* The two times are the containing UTC hour and the next hour. Values are returned as
+  published without interpolation. Missing or incomplete forecasts return 404.
+
+To follow the example, start in [Program.cs](Weather.Api/Program.cs), then open
+[FlightForecasts.ReadAsync](Weather.Api/FlightForecasts.cs). It locates the cell in a
+32 × 32 tile. [FlightStore](Weather.Api/FlightStore.cs) queries EF Core navigation
+properties for the current publications in one round trip. On a miss, it fetches all
+four parameters for a tile and hour together. The reader checks that the tile still
+matches the publication and retries once if the publication changed.
+
+Microsoft HybridCache shares the decoded tile within one process for two minutes.
+Nearby positions can reuse it. Reference times and source digests in the key let a
+new forecast or correction take effect on the next lookup. No database migration or
+external cache service is required for the example.
+
 ## Benchmarks
 
 [Phase 4.5 trials](docs/operational-day/phase4.5.csv) compare three four-start days per build on the same disposable cluster. Use `before` for Phase 4 and `final` for Phase 4.5. The intermediate `after` build exposed a [World buffer lifetime issue](docs/handoff.md#world-buffer-lifetime). See the [handoff](docs/handoff.md#phase-45-implementation) for results.
@@ -304,9 +342,35 @@ local spherical approximation and grid cell centres. It fetches the two surround
 hours of temperature, relative humidity, wind speed and wind direction at 250 and
 300 hPa. This crosses tile and forecast boundaries.
 
-Both modes issue one SQL query per refresh. The second retains only the last box's
+The two original raw SQL modes issue one query per refresh. The second retains only the last box's
 decoded tiles. It rechecks publication ownership and source digests on every query.
 A changed source or new tile requires the entire encoded column. The benchmark
 counts tile payload bytes only. Latencies include the database, decoding and box
 assembly on an open connection. They exclude connection setup, HTTP, interpolation,
 one warmup and the independent bitwise comparison of every returned value to NetCDF.
+
+### Single-cell benchmark
+
+With the same four-run fixture and original NetCDF files, run the API read path on
+the aircraft route above.
+
+```sh
+dotnet run -c Release --no-build --project Weather.ReadBenchmarks -- --cell
+```
+
+Each mode issues 180 serial queries. The first disables local caching, the second
+starts with an empty HybridCache and the third immediately replays the route. They
+share the same EF Core queries. The timer includes locating the cell, acquiring pooled
+contexts and connections, checking publication metadata and building the response.
+It excludes one initial warmup, HTTP and the bitwise comparison of all 16 values per
+request against NetCDF.
+
+| Median of five Release runs | p50 (ms) | p95 (ms) | p99 (ms) | Tile and hour combinations loaded per flight |
+|---|---:|---:|---:|---:|
+| Local cache disabled | 1.788 | 2.123 | 3.667 | 360 |
+| HybridCache | 0.364 | 0.455 | 2.170 | 9 |
+| HybridCache replay | 0.365 | 0.421 | 0.466 | 0 |
+
+These runs used warm local PostgreSQL 17.12 on macOS arm64 with no concurrent
+writes. Each column reports the median of the five per-run percentiles. Even on
+replay the API checks publications once per request.

@@ -9,10 +9,10 @@ if (args is ["--ingest"])
 {
     await DayBenchmark.RunAsync(connection);
 }
-else if (args is ["--flight"])
+else if (args is ["--flight" or "--cell"])
 {
     await using var source = NpgsqlDataSource.Create(connection);
-    await Flight.RunAsync(source);
+    await Flight.RunAsync(source, singleCell: args[0] == "--cell");
 }
 else if (args.Length == 0)
 {
@@ -21,7 +21,7 @@ else if (args.Length == 0)
 }
 else
 {
-    throw new ArgumentException("Usage from repository root: Weather.ReadBenchmarks [--ingest|--flight]");
+    throw new ArgumentException("Usage from repository root: Weather.ReadBenchmarks [--ingest|--flight|--cell]");
 }
 
 internal static class Fixture
