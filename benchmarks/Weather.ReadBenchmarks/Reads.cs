@@ -15,8 +15,8 @@ internal static class Reads
         var layout = await CoverageLayout.LoadAsync(db, "MissionLand", CancellationToken.None);
         var row = layout.Range.I0 + layout.Range.Rows / 2;
         var col = layout.Range.J0 + layout.Range.Cols / 2;
-        var (ty, tx, y, x) = layout.Scheme.Locate(row, col);
-        var index = layout.Scheme.ValueIndex(0, y, x);
+        var (ty, tx, y, x) = TileScheme.Locate(row, col);
+        var index = TileScheme.ValueIndex(0, y, x);
         foreach (var code in new[] { "temperature_on_pressure_levels", "cloud_amount_below_1000ft_ASL" })
         {
             var parameter = await db.Parameters.SingleAsync(p => p.DatasetId == layout.Dataset.Id && p.Code == code);
@@ -65,7 +65,7 @@ internal static class Reads
                     }
 
                     var data = reader.GetFieldValue<byte[]>(3);
-                    var actual = new TileCodec(layout.Scheme, reader.GetInt16(2), data).ReadCell(level, index);
+                    var actual = new TileCodec(reader.GetInt16(2), data).ReadCell(level, index);
                     if (BitConverter.SingleToInt32Bits(actual) != expected[i])
                     {
                         throw new InvalidDataException($"Source mismatch for {code} at hour {i + 1}");

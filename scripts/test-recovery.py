@@ -1,8 +1,11 @@
 """Run against disposable PG17 with matching psql and ConnectionStrings__Weather settings."""
+import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -96,7 +99,7 @@ def exercise(root):
     third = fixture(root, 6, 3)
     interrupt(third, "tile", "true", 2, cancel=True)
     assert sql("SELECT status FROM model_run") == "partial"
-    # One serialization failure must restart the whole field, including COPY.
+    # Only an explicit second invocation may retry a serialization failure.
     sql("""
         CREATE SEQUENCE attempts;
         CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -107,10 +110,13 @@ def exercise(root):
         END $$;
         CREATE TRIGGER transient BEFORE INSERT ON field_availability FOR EACH ROW EXECUTE FUNCTION fail_once();
     """)
+    failed = finish(start(third), 5)
+    assert failed["FailedFiles"] == 1 and failed["WrittenFiles"] == 0 and failed["Error"] == "database"
+    assert sql("SELECT last_value FROM attempts") == "1"
     a, b = start(third), start(third)
     reports = [finish(a), finish(b)]
     assert sorted(r["WrittenFiles"] for r in reports) == [0, 1]
-    assert sum(r["Retries"] for r in reports) == 1
+    assert sql("SELECT last_value FROM attempts") == "2"
     check_counts(3)
     older = fixture(root, 0, 7)
     assert finish(start(older))["SupersededFiles"] == 1
@@ -135,7 +141,7 @@ def exercise(root):
     assert finish(start(third, "--correct"))["WrittenFiles"] == 1
     assert sql("SELECT source_sha256 FROM field_availability ORDER BY valid_time DESC LIMIT 1") != previous
     assert finish(start(third))["SkippedFiles"] == 1
-    print("Recovery, cancellation, retry, concurrency, older arrival and correction passed")
+    print("Recovery, cancellation, transient failure and replay, concurrency, older arrival and correction passed")
 
 
 def verify_world_overlap(root):
@@ -161,6 +167,91 @@ def verify_world_overlap(root):
     print("Superseded World forecast checks the last band for mixed ownership and missing tiles")
 
 
+async def lost_ack(root):
+    # Fault injection only on a private Unix socket to the disposable local cluster.
+    # Drop the first field's backend CommandComplete(COMMIT) after a real COPY.
+    port = sql("SHOW port")
+    socket_name = ".s.PGSQL." + port
+    host = os.environ.get("PGHOST") or sql("SHOW unix_socket_directories").split(",")[0]
+    if not Path(host).is_absolute():
+        raise RuntimeError("Set PGHOST to the disposable PostgreSQL Unix socket directory")
+    dropped = asyncio.Event()
+
+    async def relay(client, replies):
+        server, requests = await asyncio.open_unix_connection(str(Path(host) / socket_name))
+
+        async def forward():
+            while data := await client.read(65536):
+                requests.write(data)
+                await requests.drain()
+            requests.close()
+
+        pump = asyncio.create_task(forward())
+        copying = False
+        try:
+            while True:
+                header = await server.readexactly(5)
+                body = await server.readexactly(struct.unpack("!I", header[1:])[0] - 4)
+                if header[:1] == b"G":
+                    copying = True
+                if copying and header[:1] == b"C" and body == b"COMMIT\0" and not dropped.is_set():
+                    dropped.set()
+                    return
+                replies.write(header + body)
+                await replies.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+            requests.close()
+            replies.close()
+
+    folder = fixture(root, 12, 1, 2)
+    later = fixture(root, 18, 1)
+    later.rename(folder / "later")
+    fault_env = dict(env, ConnectionStrings__Weather=env["ConnectionStrings__Weather"] +
+                     f";Host={root};Port={port};SSL Mode=Disable;GSS Encryption Mode=Disable")
+    begin = time.monotonic()
+    async with await asyncio.start_unix_server(relay, str(root / socket_name)):
+        process = await asyncio.create_subprocess_exec(*cli, folder, "--subset", env=fault_env,
+                                                      stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout=60)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+    assert dropped.is_set() and process.returncode == 5, output
+    reports = json.loads(next(line for line in output.decode().splitlines() if line.startswith('[{"Run"')))
+    first, = reports
+    name, = first["UncertainCommits"]
+    assert first["FailedFiles"] == 0 and first["UnfinishedFiles"] == 2 and first["Error"] == "database"
+    digest = hashlib.sha256((folder / name).read_bytes()).hexdigest().upper()
+    assert sql("SELECT count(*) FROM model_run WHERE reference_time >= '2026-12-02 18:00Z'") == "0"
+    assert sql("""SELECT count(*) FROM ingested_file f JOIN model_run r ON f.run_id = r.id
+                  WHERE r.reference_time = '2026-12-02 12:00Z'""") == "1"
+    # Check independent durable state, then compare tuple versions across replay.
+    statement = f"""
+        SELECT f.xmin, a.xmin, count(*), min(t.xmin::text), max(t.xmin::text)
+        FROM ingested_file f JOIN model_run r ON r.id = f.run_id
+        JOIN field_availability a ON a.coverage_id = r.coverage_id AND a.reference_time = r.reference_time
+            AND a.source_sha256 = f.source_sha256
+        JOIN tile t USING (parameter_id, valid_time)
+        WHERE f.source_sha256 = '{digest}' AND f.status = 'ok' AND a.tile_count = 80
+          AND t.reference_time = a.reference_time AND t.coverage_id = a.coverage_id
+        GROUP BY f.xmin, a.xmin
+    """
+    before = sql(statement)
+    assert len(before.splitlines()) == 1 and before.split("|")[2] == "80", before
+    failed_at = time.monotonic()
+    replay = subprocess.run([*cli, folder, "--subset"], env=env, check=True, capture_output=True, text=True, timeout=60)
+    resumed, following = json.loads(next(s for s in replay.stdout.splitlines() if s.startswith('[{"Run"')))
+    assert resumed["SkippedFiles"] == resumed["WrittenFiles"] == following["WrittenFiles"] == 1
+    assert sql(statement) == before
+    print(f"Lost COMMIT reply {failed_at-begin:.3f}s, verified replay {time.monotonic()-failed_at:.3f}s")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Assertions must be enabled")
@@ -175,5 +266,6 @@ if __name__ == "__main__":
             sql(script.read_text(encoding="utf-8-sig"))
             exercise(root)
             verify_world_overlap(root)
+            asyncio.run(lost_ack(root))
     finally:
         sql(f"DROP SCHEMA {schema} CASCADE")

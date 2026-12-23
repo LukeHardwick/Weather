@@ -55,8 +55,13 @@ internal sealed record SourceRevision(FileStamp Stamp, string Sha256)
     }
 }
 
-internal sealed record InputPlan(ImmutableArray<RunPlan> Runs, ImmutableDictionary<string, SourceRevision> Revisions,
-    TimeSpan MetadataTime, TimeSpan DigestTime);
+internal sealed record ValidatedFile(MetOfficeFileName File, FieldDefinition Definition, SourceRevision Revision, FieldInfo Info, bool Correct);
+internal sealed record ValidatedRun(RunPlan Plan, ImmutableArray<ValidatedFile> Files)
+{
+    public long SourceBytes => Files.Sum(f => f.Revision.Stamp.Length);
+}
+
+internal sealed record InputPlan(ImmutableArray<ValidatedRun> Runs, TimeSpan MetadataTime, TimeSpan DigestTime);
 
 internal static class InputPlanner
 {
@@ -157,9 +162,10 @@ internal static class InputPlanner
         }
 
         var runs = ImmutableArray.CreateBuilder<RunPlan>();
+        var byCycle = selected.ToLookup(f => f.ReferenceTime);
         foreach (var reference in cycles)
         {
-            var files = selected.Where(f => f.ReferenceTime == reference).ToImmutableArray();
+            var files = byCycle[reference].ToImmutableArray();
             var expected = Definition.Expected(reference);
             if (files.IsEmpty)
             {
@@ -195,50 +201,81 @@ internal static class InputPlanner
         return runs.ToImmutable();
     }
 
-    public static async Task<InputPlan> InspectAsync(string directory, IngestOptions options, InputScope scope, CancellationToken ct)
+    internal static ImmutableArray<RunPlan> SelectForInspection(ImmutableArray<RunPlan> runs, int? sampleFiles)
     {
-        var runs = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
+        if (sampleFiles is not int limit || limit >= runs.Sum(r => r.Files.Length))
+        {
+            return runs;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        var sample = runs.SelectMany(r => r.Files).Shuffle().Take(limit).ToHashSet();
+        return [.. runs.Select(r => r with { Files = [.. r.Files.Where(sample.Contains)] })
+            .Where(r => !r.Files.IsEmpty)];
+    }
+
+    public static async Task<InputPlan> InspectAsync(string directory, IngestOptions options, InputScope scope,
+        int? sampleFiles, CancellationToken ct)
+    {
+        var complete = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
+        var runs = SelectForInspection(complete, sampleFiles);
         var files = runs.SelectMany(r => r.Files).ToArray();
-        var stamps = new ConcurrentDictionary<string, FileStamp>();
-        var revisions = new ConcurrentDictionary<string, SourceRevision>();
+        var fields = new ConcurrentDictionary<string, ObservedField>();
+        var stamps = new FileStamp[files.Length];
+        var validated = new ValidatedFile[files.Length];
         var issues = new ConcurrentBag<InputIssue>();
         var parallel = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, options.EffectiveConcurrency), CancellationToken = ct };
         var timer = Stopwatch.StartNew();
-        await InspectFilesAsync(false);
+        await InspectFilesAsync(ValidateMetadataAsync);
         var metadata = timer.Elapsed;
+        var definitions = fields.ToImmutableDictionary(p => p.Key, p => p.Value.Info);
         timer.Restart();
-        await InspectFilesAsync(true);
-        return new(runs, revisions.ToImmutableDictionary(), metadata, timer.Elapsed);
+        await InspectFilesAsync(CalculateDigestAsync);
+        var digest = timer.Elapsed;
+        var byCycle = validated.ToLookup(f => f.File.ReferenceTime);
+        return new([.. runs.Select(r => new ValidatedRun(r, [.. byCycle[r.ReferenceTime]]))], metadata, digest);
 
-        async Task InspectFilesAsync(bool hash)
+        async ValueTask ValidateMetadataAsync(int index, CancellationToken token)
         {
-            await Parallel.ForEachAsync(files, parallel, async (file, token) =>
+            var file = files[index];
+            var stamp = FileStamp.Read(file.Path);
+            if (stamp.Modified > DateTime.UtcNow.AddSeconds(-1))
             {
-                var path = file.Path;
+                await Task.Delay(250, token);
+            }
+
+            stamp.Check(file.Path);
+            using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.RandomAccess);
+            var observed = NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
+            if (!fields.GetOrAdd(file.ParameterCode, observed).Matches(observed))
+            {
+                throw new InvalidDataException($"Inconsistent metadata for {file.ParameterCode}.");
+            }
+
+            stamp.Check(file.Path);
+            stamps[index] = stamp;
+        }
+
+        async ValueTask CalculateDigestAsync(int index, CancellationToken token)
+        {
+            var file = files[index];
+            var stamp = stamps[index];
+            stamp.Check(file.Path);
+            using var stream = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                256 * 1024, FileOptions.SequentialScan);
+            var hash = await SHA256.HashDataAsync(stream, token);
+            stamp.Check(file.Path);
+            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)), definitions[file.ParameterCode], scope.Correct);
+        }
+
+        async Task InspectFilesAsync(Func<int, CancellationToken, ValueTask> inspect)
+        {
+            await Parallel.ForAsync(0, files.Length, parallel, async (index, token) =>
+            {
+                var path = files[index].Path;
                 try
                 {
-                    var stamp = hash ? stamps[path] : FileStamp.Read(path);
-                    if (!hash && stamp.Modified > DateTime.UtcNow.AddSeconds(-1))
-                    {
-                        // Observe recently delivered files twice before interpreting an incomplete header.
-                        await Task.Delay(250, token);
-                    }
-
-                    stamp.Check(path);
-                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                        hash ? 256 * 1024 : 4096, hash ? FileOptions.SequentialScan : FileOptions.RandomAccess);
-                    if (hash)
-                    {
-                        var digest = await SHA256.HashDataAsync(stream, token);
-                        revisions[path] = new(stamp, Convert.ToHexString(digest));
-                    }
-                    else
-                    {
-                        NetCdfContract.Validate(stream, file, Definition.Parameters[file.ParameterCode]);
-                        stamps[path] = stamp;
-                    }
-
-                    stamp.Check(path);
+                    await inspect(index, token);
                 }
                 catch (InputException ex)
                 {

@@ -21,15 +21,10 @@ internal sealed partial class Ingester(
     internal List<IngestSummary> Summaries { get; } = [];
     private readonly IngestOptions _options = options.Value;
 
-    internal async Task<List<IngestSummary>> RunAsync(InputPlan plan, InputScope scope, CancellationToken ct)
+    internal async Task RunAsync(InputPlan plan, InputScope scope, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, _options.Coverage, ct);
-
-        if (layout.Grid != GlobalGrid.MetOfficeGlobal10km || layout.Scheme != TileScheme.Default)
-        {
-            throw new InvalidDataException("Unsupported stored grid or tile scheme.");
-        }
 
         var writerLimit = store.WriterLimit;
         await using var coverageLock = await store.AcquireCoverageLockAsync(layout, ct);
@@ -37,22 +32,23 @@ internal sealed partial class Ingester(
         var pending = await ResolvePendingFilesAsync(db, layout, plan, scope, ct);
         var parameters = await RegisterParametersAsync(db, layout.Dataset.Id, plan, ct);
 
-        foreach (var run in plan.Runs)
+        foreach (var work in pending)
         {
-            var levels = run.Files.Max(f => DatasetDefinition.Current.Parameters[f.ParameterCode].LevelCount);
+            var levels = work.Input.Files.Max(f => f.Info.LevelCount);
             var budget = WorkerBudget.For(layout, levels, _options.EffectiveConcurrency, writerLimit);
-            var summary = new IngestSummary(run, run.Files.Sum(f => plan.Revisions[f.Path].Stamp.Length),
-                budget.Decoders, budget.Writers);
+            var summary = new IngestSummary(work.Input.Plan, work.Input.SourceBytes, budget.Decoders, budget.Writers);
             Summaries.Add(summary);
-            await IngestRunAsync(db, layout, run, pending[run.ReferenceTime], parameters, summary, ct);
+            await IngestRunAsync(db, layout, work, parameters, summary, ct);
+            if (summary.Error == "database")
+            {
+                break;
+            }
         }
 
         if (_options.FreezeAfterLoad)
         {
             await MaintainPartitionsAsync(ct);
         }
-
-        return Summaries;
     }
 
     private static async Task ReconcileInterruptedRunsAsync(WeatherDbContext db, CoverageLayout layout, CancellationToken ct)
@@ -65,39 +61,42 @@ internal sealed partial class Ingester(
         }
     }
 
-    private static async Task<Dictionary<DateTime, List<PendingFile>>> ResolvePendingFilesAsync(
+    private sealed record PendingRun(ValidatedRun Input, ModelRun? Existing, List<ValidatedFile> Files);
+
+    private static async Task<List<PendingRun>> ResolvePendingFilesAsync(
         WeatherDbContext db, CoverageLayout layout, InputPlan plan, InputScope scope, CancellationToken ct)
     {
-        // Resolve every revision under the coverage lock before starting new work.
-        var pending = new Dictionary<DateTime, List<PendingFile>>();
-        foreach (var run in plan.Runs)
+        // Check all revisions under the coverage lock before starting any run.
+        var pending = new List<PendingRun>();
+        foreach (var input in plan.Runs)
         {
-            var files = new List<PendingFile>();
-            pending.Add(run.ReferenceTime, files);
-            var stored = await db.ModelRuns.AsNoTracking()
+            var run = input.Plan;
+            var stored = await db.ModelRuns
                 .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id
                     && r.ReferenceTime == run.ReferenceTime)
-                .Select(r => r.ExpectedFiles.Select(f => f.FileName).ToList()).SingleOrDefaultAsync(ct);
-            if (stored is not null && !run.Expected.SetEquals(stored))
+                .Select(r => new { Run = r, Names = r.ExpectedFiles.Select(f => f.FileName).ToList() })
+                .SingleOrDefaultAsync(ct);
+            if (stored is not null && !run.Expected.SetEquals(stored.Names))
             {
                 throw new InvalidDataException($"Stored run manifest differs for {run.ReferenceTime:O}.");
             }
 
-            var outcomes = await (from f in db.IngestedFiles
-                                  join r in db.ModelRuns on f.RunId equals r.Id
-                                  where r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id
-                                      && r.ReferenceTime == run.ReferenceTime && (f.Status == FileOutcome.Ok || f.Status == FileOutcome.Superseded)
-                                  select new { f.FileName, f.SourceSha256 }).ToDictionaryAsync(f => f.FileName, ct);
-            foreach (var file in run.Files)
+            Dictionary<string, string?> outcomes = stored is null ? [] : await db.IngestedFiles
+                .Where(f => f.RunId == stored.Run.Id && (f.Status == FileOutcome.Ok || f.Status == FileOutcome.Superseded))
+                .ToDictionaryAsync(f => f.FileName, f => f.SourceSha256, ct);
+            var files = new List<ValidatedFile>();
+            foreach (var item in input.Files)
             {
-                var revision = plan.Revisions[file.Path];
-                revision.Stamp.Check(file.Path);
-                if (!outcomes.TryGetValue(Path.GetFileName(file.Path), out var previous)
-                    || revision.ShouldWrite(previous.SourceSha256, scope.Correct, file.Path))
+                var path = item.File.Path;
+                item.Revision.Stamp.Check(path);
+                if (!outcomes.TryGetValue(Path.GetFileName(path), out var digest)
+                    || item.Revision.ShouldWrite(digest, scope.Correct, path))
                 {
-                    files.Add(new PendingFile(file, revision));
+                    files.Add(item);
                 }
             }
+
+            pending.Add(new(input, stored?.Run, files));
         }
 
         return pending;
@@ -105,13 +104,14 @@ internal sealed partial class Ingester(
 
     private async Task MaintainPartitionsAsync(CancellationToken ct)
     {
-        foreach (var partition in Summaries.SelectMany(s => s.Partitions.Keys).Distinct().Order(StringComparer.Ordinal))
+        foreach (var day in Summaries.SelectMany(s => s.Partitions).Distinct().Order())
         {
-            var owner = Summaries.Last(s => s.Partitions.ContainsKey(partition));
+            var owner = Summaries.Last(s => s.Partitions.Contains(day));
+            var partition = TileStore.PartitionNameFor(day);
             var sw = Stopwatch.StartNew();
             try
             {
-                await store.FreezePartitionAsync(partition, ct);
+                await store.FreezePartitionAsync(day, ct);
                 LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
             }
             catch (Npgsql.NpgsqlException) when (!ct.IsCancellationRequested)
@@ -127,16 +127,17 @@ internal sealed partial class Ingester(
     }
 
     private async Task IngestRunAsync(
-        WeatherDbContext db, CoverageLayout layout, RunPlan runPlan, List<PendingFile> pending,
+        WeatherDbContext db, CoverageLayout layout, PendingRun work,
         Dictionary<string, short> parameters, IngestSummary summary, CancellationToken ct)
     {
+        var pending = work.Files;
         var wall = Stopwatch.StartNew();
         var (coverage, range) = (layout.Coverage, layout.Range);
         LogRunStart(summary.Run, coverage.Name, range.Rows, range.Cols, layout.TilesPerField, summary.Files, summary.SourceBytes / 1e9);
         summary.SkippedFiles = summary.Files - pending.Count;
         try
         {
-            var run = await StartRunAsync(db, layout, runPlan, pending.Count > 0, ct);
+            var run = await StartRunAsync(db, layout, work, ct);
             try
             {
                 await ProcessPendingAsync(run, layout, pending, parameters, summary, ct);
@@ -162,13 +163,13 @@ internal sealed partial class Ingester(
         }
     }
 
-    private static async Task<ModelRun> StartRunAsync(WeatherDbContext db, CoverageLayout layout, RunPlan runPlan,
-        bool hasPending, CancellationToken ct)
+    private static async Task<ModelRun> StartRunAsync(WeatherDbContext db, CoverageLayout layout, PendingRun work,
+        CancellationToken ct)
     {
+        var runPlan = work.Input.Plan;
         var referenceTime = runPlan.ReferenceTime;
         var (dataset, coverage) = (layout.Dataset, layout.Coverage);
-        var run = await db.ModelRuns.SingleOrDefaultAsync(
-            r => r.DatasetId == dataset.Id && r.ReferenceTime == referenceTime && r.CoverageId == coverage.Id, ct);
+        var run = work.Existing;
         var maxLead = runPlan.Files.Max(f => f.LeadHours);
         if (run is null)
         {
@@ -186,7 +187,7 @@ internal sealed partial class Ingester(
         }
         else
         {
-            if (hasPending && run.Status != RunStatus.Complete)
+            if (work.Files.Count > 0 && run.Status != RunStatus.Complete)
             {
                 run.Status = RunStatus.Loading;
             }
@@ -214,7 +215,7 @@ internal sealed partial class Ingester(
         }
     }
 
-    private async Task ProcessPendingAsync(ModelRun run, CoverageLayout layout, List<PendingFile> pending,
+    private async Task ProcessPendingAsync(ModelRun run, CoverageLayout layout, List<ValidatedFile> pending,
         Dictionary<string, short> parameters, IngestSummary summary, CancellationToken ct)
     {
         // Ensure a daily partition exists for every UTC day of valid_time touched by pending dynamic files
@@ -223,7 +224,7 @@ internal sealed partial class Ingester(
             .Where(f => !f.Definition.IsStatic)
             .Select(f => f.File.ValidTime.Date)
             .Distinct()
-            .OrderBy(d => d);
+            .Order();
         foreach (var day in validDays)
         {
             await store.EnsureTilePartitionAsync(day, ct);
@@ -233,29 +234,48 @@ internal sealed partial class Ingester(
         var largestFirst = pending.OrderByDescending(item => item.Revision.Stamp.Length);
 
         using var dbWriters = new SemaphoreSlim(summary.Writers);
-        var options = new ParallelOptions { MaxDegreeOfParallelism = summary.Concurrency, CancellationToken = ct };
-        await Parallel.ForEachAsync(largestFirst, options, async (item, token) =>
+        // Stop admitting new work on database failure. Only caller cancellation interrupts active transactions.
+        using var scheduling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = summary.Concurrency, CancellationToken = scheduling.Token };
+        try
+        {
+            await Parallel.ForEachAsync(largestFirst, options, ProcessAsync);
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (scheduling.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // A worker has recorded the database error. Finalise from durable outcomes.
+        }
+
+        async ValueTask ProcessAsync(ValidatedFile item, CancellationToken token)
         {
             var file = item.File;
             try
             {
-                var result = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, token);
-                if (result.Written && !item.Definition.IsStatic)
-                {
-                    summary.Partitions.TryAdd(TileStore.PartitionNameFor(file.ValidTime), 0);
-                }
-
-                var fileDone = summary.Record(result);
+                var result = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, token, ct);
+                var fileDone = summary.Record(result, item.Definition.IsStatic ? null : DateOnly.FromDateTime(file.ValidTime));
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, result.Tiles);
+            }
+            catch (UncertainCommitException)
+            {
+                summary.Uncertain(Path.GetFileName(file.Path));
+                LogUncertain(Path.GetFileName(file.Path));
+                await scheduling.CancelAsync();
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                token.ThrowIfCancellationRequested();
-                summary.Fail(ex is Npgsql.NpgsqlException or TimeoutException);
+                ct.ThrowIfCancellationRequested();
+                var database = ex is Npgsql.NpgsqlException or TimeoutException;
+                summary.Fail(database);
+                if (database)
+                {
+                    await scheduling.CancelAsync();
+                }
+
                 LogFileFailed(ex.GetType().Name, file.ParameterCode, file.LeadMinutes);
                 await RecordFailureAsync(run.Id, file, item.Revision.Stamp.Length, ex.GetType().Name);
             }
-        });
+        }
     }
 
     private static async Task ReconcileAsync(WeatherDbContext db, ModelRun run, CancellationToken ct)
@@ -294,8 +314,9 @@ internal sealed partial class Ingester(
     private async Task<Dictionary<string, short>> RegisterParametersAsync(
         WeatherDbContext db, short datasetId, InputPlan plan, CancellationToken ct)
     {
-        var definitions = DatasetDefinition.Current.Parameters;
-        var codes = plan.Runs.SelectMany(r => r.Files).Select(f => f.ParameterCode).Distinct().ToArray();
+        var definitions = plan.Runs.SelectMany(r => r.Files).DistinctBy(f => f.File.ParameterCode)
+            .ToDictionary(f => f.File.ParameterCode, f => f.Info);
+        var codes = definitions.Keys;
         var known = await db.Parameters.AsNoTracking().Where(p => p.DatasetId == datasetId).ToDictionaryAsync(p => p.Code, ct);
         var missing = codes.Where(code => !known.ContainsKey(code)).Select(code => (code, definitions[code])).ToList();
         if (missing.Count > 0)
@@ -308,8 +329,7 @@ internal sealed partial class Ingester(
         {
             var p = known[code];
             var d = definitions[code];
-            if (p.VariableName != d.VariableName || p.StandardName != (d.StandardName ?? d.LongName) ||
-                p.Units != d.Units || p.CellMethods != d.CellMethods || p.LevelType != d.LevelType || !p.Levels.SequenceEqual(d.Levels))
+            if (!p.Matches(d))
             {
                 throw new InvalidDataException($"Stored metadata differs for {code}.");
             }
@@ -342,6 +362,9 @@ internal sealed partial class Ingester(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{Reason} failed {Parameter} T+{LeadMinutes}m")]
     private partial void LogFileFailed(string reason, string parameter, int leadMinutes);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Commit uncertain for {File}. Replay the unchanged selection.")]
+    private partial void LogUncertain(string file);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not record a failed file in ingested_file")]
     private partial void LogFailureNotRecorded();
