@@ -69,9 +69,9 @@ public sealed class InputContractTests
     public void DuplicateCannotHideMissingFieldAndUnknownCodeIsReported()
     {
         var missing = DatasetDefinition.FileName(Start, 6, Temperature);
-        var files = Definition.Expected(Start).Remove(missing);
+        var files = Definition.Expected(Start).Where(file => file != missing).ToArray();
         var ex = Assert.Throws<InputException>(() => InputPlanner.Plan(
-            [.. files, "copy/" + files.First(), DatasetDefinition.FileName(Start, 1, "unknown")], new(), new()));
+            [.. files, "copy/" + files[0], DatasetDefinition.FileName(Start, 1, "unknown")], new(), new()));
         Assert.Equal(["duplicate", "missing", "unexpected"], ex.Issues.Select(i => i.Kind));
         Assert.Equal(missing, ex.Issues[1].Detail);
     }
@@ -94,7 +94,7 @@ public sealed class InputContractTests
         var run = Assert.Single(InputPlanner.Plan([name, "a.nc.part", ".temp.nc"], options, new(Subset: true)));
         Assert.Single(run.Files);
         Assert.Equal("partial", Ingester.DetermineRunStatus(run, [name], 0));
-        var previous = run.Expected.Remove(name);
+        var previous = run.Expected.Where(file => file != name);
         Assert.Equal("partial", Ingester.DetermineRunStatus(run, previous.Append("other.nc"), 0));
         Assert.Equal("complete", Ingester.DetermineRunStatus(run, previous.Append(name), 0));
         Assert.Equal("failed", Ingester.DetermineRunStatus(run, run.Expected, 1));
@@ -105,7 +105,7 @@ public sealed class InputContractTests
     {
         var name = DatasetDefinition.FileName(Start, 8, Temperature);
         var run = Assert.Single(InputPlanner.Plan([name], new() { MinLeadHours = 7, MaxLeadHours = 12 }, new(Subset: true)));
-        Assert.DoesNotContain(name, run.Expected);
+        Assert.DoesNotContain(name, run.Expected.AsEnumerable());
         Assert.Equal("partial", Ingester.DetermineRunStatus(run, [name], 0));
     }
 

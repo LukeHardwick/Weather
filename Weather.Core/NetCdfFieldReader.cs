@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Collections.Frozen;
 using System.IO.MemoryMappedFiles;
 using PureHDF;
 using PureHDF.Selections;
@@ -81,7 +82,7 @@ public sealed class FieldSlab : IDisposable
 /// <summary>Reads Met Office NetCDF-4 files with PureHDF (no native libraries).</summary>
 public static class NetCdfFieldReader
 {
-    private static readonly HashSet<string> CoordinateNames =
+    private static readonly FrozenSet<string> CoordinateNames =
     [
         "latitude", "longitude", "latitude_bnds", "longitude_bnds", "bnds", "pressure", "height",
         "time", "time_bnds", "forecast_period", "forecast_period_bnds", "forecast_reference_time",

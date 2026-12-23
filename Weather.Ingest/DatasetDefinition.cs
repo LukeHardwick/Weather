@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using Weather.Core;
 using Weather.Data;
@@ -16,7 +17,7 @@ internal sealed class DatasetDefinition
     public int Version { get; } = 1;
     public string Dataset { get; } = CoverageLayout.DefaultDatasetCode;
     public ImmutableArray<int> ReferenceHoursUtc { get; } = [0, 6, 12, 18];
-    public ImmutableDictionary<string, FieldDefinition> Parameters { get; } =
+    public FrozenDictionary<string, FieldDefinition> Parameters { get; } =
         new Dictionary<string, FieldDefinition>(StringComparer.Ordinal)
         {
             ["CAPE_mixed_layer_lowest_500m"] = Hourly,
@@ -72,11 +73,11 @@ internal sealed class DatasetDefinition
             ["wind_speed_at_10m"] = Hourly,
             ["wind_speed_on_pressure_levels"] = Hourly,
             ["wind_vertical_velocity_on_pressure_levels"] = Hourly,
-        }.ToImmutableDictionary(StringComparer.Ordinal);
+        }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    public ImmutableHashSet<string> Expected(DateTime reference) =>
+    public FrozenSet<string> Expected(DateTime reference) =>
         Parameters.SelectMany(p => p.Value.LeadHours.Select(h => FileName(reference, h, p.Key)))
-            .ToImmutableHashSet(StringComparer.Ordinal);
+            .ToFrozenSet(StringComparer.Ordinal);
 
     // Canonical one-to-one encoding of parameter and lead within a dataset/coverage/reference run.
     public static string FileName(DateTime reference, int lead, string code) =>
