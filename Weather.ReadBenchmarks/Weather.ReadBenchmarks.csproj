@@ -3,6 +3,6 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Weather.Data/Weather.Data.csproj" />
+    <ProjectReference Include="../Weather.Data/Weather.Data.csproj" />
   </ItemGroup>
 </Project>

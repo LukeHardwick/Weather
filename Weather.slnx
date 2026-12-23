@@ -1,14 +1,8 @@
 <Solution>
-  <Folder Name="/benchmarks/">
-    <Project Path="benchmarks/Weather.Benchmarks/Weather.Benchmarks.csproj" />
-    <Project Path="benchmarks/Weather.ReadBenchmarks/Weather.ReadBenchmarks.csproj" />
-  </Folder>
-  <Folder Name="/src/">
-    <Project Path="src/Weather.Core/Weather.Core.csproj" />
-    <Project Path="src/Weather.Data/Weather.Data.csproj" />
-    <Project Path="src/Weather.Ingest/Weather.Ingest.csproj" />
-  </Folder>
-  <Folder Name="/tests/">
-    <Project Path="tests/Weather.Tests/Weather.Tests.csproj" />
-  </Folder>
+  <Project Path="Weather.Core/Weather.Core.csproj" />
+  <Project Path="Weather.Data/Weather.Data.csproj" />
+  <Project Path="Weather.Ingest/Weather.Ingest.csproj" />
+  <Project Path="Weather.Tests/Weather.Tests.csproj" />
+  <Project Path="Weather.Benchmarks/Weather.Benchmarks.csproj" />
+  <Project Path="Weather.ReadBenchmarks/Weather.ReadBenchmarks.csproj" />
 </Solution>

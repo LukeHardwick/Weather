@@ -12,7 +12,7 @@ import time
 import uuid
 
 schema = "recovery_" + uuid.uuid4().hex
-cli = ["dotnet", "src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll", "ingest"]
+cli = ["dotnet", "Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll", "ingest"]
 raw = Path("data/raw")
 env = dict(os.environ, Ingest__Concurrency="1", Ingest__FreezeAfterLoad="false",
            Ingest__MaxLeadHours="7", Ingest__Coverage="MissionLand",
@@ -261,7 +261,7 @@ if __name__ == "__main__":
             root = Path(temp)
             script = root / "baseline.sql"
             subprocess.run(["dotnet", "tool", "run", "dotnet-ef", "migrations", "script",
-                            "--project", "src/Weather.Data", "--configuration", "Release",
+                            "--project", "Weather.Data", "--configuration", "Release",
                             "--no-build", "-o", script], env=env, check=True)
             sql(script.read_text(encoding="utf-8-sig"))
             exercise(root)

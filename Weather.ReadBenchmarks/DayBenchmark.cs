@@ -57,7 +57,7 @@ internal static class DayBenchmark
     {
         var start = new ProcessStartInfo("/usr/bin/time")
         {
-            ArgumentList = { "-l", "dotnet", "src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll", "ingest",
+            ArgumentList = { "-l", "dotnet", "Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll", "ingest",
                 Path.Combine("data", "raw", runDirectory.Name), "--report", Path.Combine(runDirectory.FullName, "ingest-summary-run.json") },
             RedirectStandardError = true,
             RedirectStandardOutput = true,

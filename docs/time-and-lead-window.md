@@ -19,7 +19,7 @@ The selected 24 hours cross a UTC partition boundary. A calendar day from 00Z th
 
 An interval forecast describes the preceding hour or three hours. At T+0 the new run has no preceding forecast interval. Selecting T+0 through T+5 would lose the hourly accumulations at cycle boundaries and every T+6 three-hour gust. Starting at T+1 also keeps analysis fields out of the operational forecast series.
 
-The [v1 manifest](../src/Weather.Ingest/DatasetDefinition.cs) defines 53 parameters.
+The [v1 manifest](../Weather.Ingest/DatasetDefinition.cs) defines 53 parameters.
 
 | Schedule | Parameters | Operational leads | Files per run |
 |---|---:|---|---:|
@@ -46,7 +46,7 @@ Use `--subset` with custom lead or parameter filters. For example, to load leads
 
 ```sh
 Ingest__MinLeadHours=7 Ingest__MaxLeadHours=12 \
-  dotnet src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll ingest data/raw/20261202T0000Z --subset
+  dotnet Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll ingest data/raw/20261202T0000Z --subset
 ```
 
 Terrain bypasses the lead filter unless the selected parameter list excludes it. Backfills still obey the field cadence and ownership rules. Additional leads cannot replace missing operational keys for run completion. See the [input contract](../README.md#input-contract).
