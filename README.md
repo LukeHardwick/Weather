@@ -1,7 +1,5 @@
 # Weather ingest
 
-This guide covers the Phase 4.5 implementation. The commands require the `Weather.slnx` solution and the `InitialProduction` migration. Check your checkout for both before following the setup steps.
-
 Loads Met Office **Global Deterministic 10km** NetCDF files (downloaded by hand) into PostgreSQL 17,
 cropped to a coverage area (default: NATO MissionLand, 17–43°N, 64–32°W; also supports `World`), and
 verifies stored tiles bit-for-bit after signed-zero normalisation against the source files. The core product is the ingestion pipeline.
@@ -27,21 +25,52 @@ Open `Weather.slnx` in Visual Studio. Each project has its own folder beside the
 | `Weather.ReadBenchmarks` | Four-run fixture and source-checked reads. |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
 | `scripts/timed-ingest.sh` | Measures four starts in a new disposable schema. |
-| `docker-compose.yml` | Optional: a local PostgreSQL 17 for development. Any PostgreSQL 17 server works. |
+| `docker-compose.yml` | Optional local PostgreSQL 17 server for development. |
+
+## Set up PostgreSQL 17
+
+Install the .NET 10 SDK. Choose **one** database setup below, then continue with [Configuration](#configuration). Both options use `localhost:5432` by default. Run the PowerShell commands from the folder containing `Weather.slnx`.
+
+### Windows with pgAdmin 4
+
+1. Run the [PostgreSQL 17 Windows installer](https://www.postgresql.org/download/windows/). Include **PostgreSQL Server** and **pgAdmin 4**. Set a password for the `postgres` administrator and keep port `5432` if available.
+2. Open pgAdmin, expand **Servers** and connect to **PostgreSQL 17** as `postgres` using that password. If the server is missing, right-click **Servers → Register → Server**. Give it a name and enter `localhost`, your port, maintenance database `postgres` and username `postgres` on the [Connection tab](https://www.pgadmin.org/docs/pgadmin4/latest/server_dialog.html).
+3. Under the server, right-click **Login/Group Roles → Create → Login/Group Role**. Set **General → Name** to `weather`, choose a separate password under **Definition**, then set **Privileges → Can login?** to **Yes**. Leave the other privileges off and save the [role](https://www.pgadmin.org/docs/pgadmin4/latest/role_dialog.html).
+4. Right-click **Databases → Create → Database**. On **General**, set **Database** to `weather` and **Owner** to `weather`, then [save the database](https://www.pgadmin.org/docs/pgadmin4/latest/database_dialog.html). This lets Weather create its tables and daily partitions without superuser privileges.
+
+Use the `weather` password below. If you chose a different port, change it in the connection string too.
+
+### Optional alternative with Docker Compose
+
+With Docker running and host port `5432` free, start the [development server](docker-compose.yml).
+
+```powershell
+docker compose up -d postgres
+```
+
+On first start Compose creates the `weather` login and database. The local development password defaults to `weather_dev`. To choose your own, set `POSTGRES_PASSWORD` before the first start. The `pgdata` volume retains the database and original password across restarts. Use `docker compose stop postgres` to stop the server.
 
 ## Configuration
 
-Settings come from `Weather.Ingest/appsettings.json`, then user secrets (Development only), then environment
-variables (`Ingest__*`, `ConnectionStrings__Weather`). The database commands require `ConnectionStrings:Weather`:
+In PowerShell, enter the password for `weather` when prompted. Keep this window open for the build, migration and ingest commands. The connection string lasts for this session.
 
-```bash
-dotnet user-secrets set ConnectionStrings:Weather "Host=...;Database=weather;Username=...;Password=..." --project Weather.Data
-# or
-export ConnectionStrings__Weather="Host=...;Database=weather;Username=...;Password=..."
+```powershell
+$credential = Get-Credential -UserName weather -Message 'Weather database password'
+$connection = [System.Data.Common.DbConnectionStringBuilder]::new()
+$connection.set_ConnectionString('Host=localhost;Port=5432;Database=weather;Username=weather')
+$connection['Password'] = $credential.GetNetworkCredential().Password
+$env:ConnectionStrings__Weather = $connection.ToString()
 ```
 
-The ingester and EF Core tools share the same setting (`UserSecretsId` in
-`Directory.Build.props`). `Ingest` settings in `appsettings.json` (overridable via `Ingest__*` env vars):
+For Bash, use `export ConnectionStrings__Weather='Host=localhost;Port=5432;Database=weather;Username=weather;Password=REPLACE_ME'` with your password.
+
+For repeated local use, the EF Core tools and the ingester's Development profile share the `weather-ingest` user-secrets store. To save the setting from PowerShell, run
+
+```powershell
+dotnet user-secrets set ConnectionStrings:Weather "$env:ConnectionStrings__Weather" --project Weather.Data
+```
+
+Environment variables take precedence over user secrets and `Weather.Ingest/appsettings.json`. Keep passwords out of Git. Override these settings with `Ingest__*` environment variables.
 
 * `Ingest:Coverage` — coverage name (`MissionLand` or `World`, default `MissionLand`)
 * `Ingest:Concurrency` — parallel file decoders (`0` = one per processor)
@@ -51,12 +80,23 @@ The ingester and EF Core tools share the same setting (`UserSecretsId` in
 
 ## Build and run
 
-Use the .NET 10 SDK and an empty PostgreSQL 17 database. Run from the repository root. Set the connection above for each database command. The example assumes a complete 00Z delivery under `data/raw/20261202T0000Z`. Raw NetCDF data is excluded from Git. The user-secrets ID is now `weather-ingest`. Existing secrets in the former store stay untouched.
+Build the solution and apply the [EF Core migrations](Weather.Data/Migrations) to the empty `weather` database. The handwritten partition SQL requires [LZ4 support](https://www.postgresql.org/docs/17/runtime-config-client.html#GUC-DEFAULT-TOAST-COMPRESSION) in PostgreSQL. You can complete this step before downloading any forecast files.
 
-```sh
+```powershell
 dotnet tool restore
 dotnet build Weather.slnx -c Release
 dotnet tool run dotnet-ef database update --project Weather.Data --configuration Release --no-build
+```
+
+On a fresh database, EF may log a failed lookup of `__EFMigrationsHistory` before creating that table. Check that the command finishes with `Done.` In pgAdmin, right-click the **weather** database, open **Query Tool** and run this check. It should return two rows, `MissionLand` and `World`.
+
+```sql
+SELECT name FROM coverage ORDER BY name;
+```
+
+Once you have a complete 00Z delivery under `data/raw/20261202T0000Z`, run the following in PowerShell. Raw NetCDF files are excluded from Git.
+
+```powershell
 dotnet run --no-build -c Release --project Weather.Ingest -- ingest data/raw/20261202T0000Z
 dotnet run --no-build -c Release --project Weather.Ingest -- verify data/raw/20261202T0000Z --files 40
 ```
