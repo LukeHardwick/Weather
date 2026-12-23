@@ -18,18 +18,19 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     internal static bool MatchesSource(float stored, float source) =>
         BitConverter.SingleToInt32Bits(stored) == BitConverter.SingleToInt32Bits(source == 0 ? 0f : source);
 
-    internal async Task<bool> RunAsync(InputPlan plan, bool subset, int sampleFiles, CancellationToken ct)
+    internal async Task<bool> RunAsync(InputPlan plan, bool subset, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, options.Value.Coverage, ct);
         var parameters = await db.Parameters.AsNoTracking()
             .Where(p => p.DatasetId == layout.Dataset.Id)
             .ToDictionaryAsync(p => p.Code, ct);
+        var references = plan.Runs.Select(r => r.ReferenceTime).ToArray();
         var runs = await db.ModelRuns.AsNoTracking()
-            .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id)
+            .Where(r => r.DatasetId == layout.Dataset.Id && r.CoverageId == layout.Coverage.Id && references.Contains(r.ReferenceTime))
             .ToDictionaryAsync(r => r.ReferenceTime, ct);
 
-        var files = plan.Runs.SelectMany(r => r.Files).Shuffle().Take(sampleFiles).ToList();
+        var files = plan.Runs.SelectMany(r => r.Files).ToList();
         if (files.Count == 0)
         {
             return false;

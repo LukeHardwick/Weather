@@ -195,9 +195,24 @@ internal static class InputPlanner
         return runs.ToImmutable();
     }
 
-    public static async Task<InputPlan> InspectAsync(string directory, IngestOptions options, InputScope scope, CancellationToken ct)
+    internal static ImmutableArray<RunPlan> SelectForInspection(ImmutableArray<RunPlan> runs, int? sampleFiles)
     {
-        var runs = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
+        if (sampleFiles is not int limit || limit >= runs.Sum(r => r.Files.Length))
+        {
+            return runs;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        var sample = runs.SelectMany(r => r.Files).Shuffle().Take(limit).ToHashSet();
+        return [.. runs.Select(r => r with { Files = [.. r.Files.Where(sample.Contains)] })
+            .Where(r => !r.Files.IsEmpty)];
+    }
+
+    public static async Task<InputPlan> InspectAsync(string directory, IngestOptions options, InputScope scope,
+        int? sampleFiles, CancellationToken ct)
+    {
+        var complete = Plan(Directory.EnumerateFiles(directory, "*.nc", SearchOption.AllDirectories), options, scope);
+        var runs = SelectForInspection(complete, sampleFiles);
         var files = runs.SelectMany(r => r.Files).ToArray();
         var stamps = new ConcurrentDictionary<string, FileStamp>();
         var revisions = new ConcurrentDictionary<string, SourceRevision>();

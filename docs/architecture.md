@@ -33,7 +33,7 @@ flowchart TD
 
 Use `field_availability` or `static_availability` to find the published owner. A complete run may have lost some fields to a newer forecast. A failed correction can leave an earlier successful field and a complete run intact. Check the CLI exit code and report for the outcome of the latest attempt.
 
-Read availability and tiles together in a single statement or a repeatable-read transaction. The verifier takes one snapshot per selected field. It checks every expected band for tile count, owner, levels and payload length. When a forecast has been superseded, verify the newer source separately for a bitwise comparison. Repeated terrain is still compared against the stored values.
+Read availability and tiles together in a single statement or a repeatable-read transaction. The verifier selects the sample after filename planning and before opening NetCDF files. Use `--all` to inspect everything. It takes one snapshot per inspected field. It checks every expected band for tile count, owner, levels and payload length. When a forecast has been superseded, verify the newer source separately for a bitwise comparison. Repeated terrain is still compared against the stored values.
 
 Each 32 × 32 tile contains all levels so a single row supplies a vertical profile. Each level stores a Float32 minimum, a power-of-two step and UInt16 offsets in low and high byte planes. If any level cannot reconstruct the source exactly, the whole tile uses Float32. Both paths normalise signed zero and preserve other bits, including NaN payloads. See the [storage guide](tile-storage-explained.md).
 

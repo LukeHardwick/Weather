@@ -15,10 +15,11 @@ var day = new Option<string>("--day") { Description = "Require all four UTC refe
 var subset = new Option<bool>("--subset") { Description = "Allow partial input and configured lead/parameter filters." };
 var correct = new Option<bool>("--correct") { Description = "Accept changed source revisions in the selected input." };
 var report = new Option<FileInfo>("--report") { Description = "Save a new JSON summary outside the source directory." };
-var sample = new Option<int>("--files") { DefaultValueFactory = _ => 40 };
+var sample = new Option<int?>("--files") { Description = "Randomly inspect up to N files (default 40)." };
+var all = new Option<bool>("--all") { Description = "Inspect every selected file in deterministic order." };
 
 var ingest = new Command("ingest", "Load validated local files.") { inputDir, day, subset, correct, report };
-var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, day, subset, sample };
+var verify = new Command("verify", "Compare stored tiles with the original files.") { inputDir, day, subset, sample, all };
 var audit = new Command("audit-input", "Check all four drops without a database. Requires --day.") { inputDir, day };
 foreach (var command in new[] { ingest, verify, audit })
 {
@@ -43,6 +44,20 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
     }
 
     var scope = new InputScope(command != audit && result.GetValue(subset), requested, command == ingest && result.GetValue(correct));
+    int? sampleFiles = null;
+    if (command == verify)
+    {
+        var count = result.GetValue(sample);
+        var full = result.GetValue(all);
+        if (count is <= 0 || (full && count.HasValue))
+        {
+            Console.Error.WriteLine("Choose --all or a positive --files count.");
+            return ExitCode.InvalidInput;
+        }
+
+        sampleFiles = full ? null : count ?? 40;
+    }
+
     var dir = result.GetValue(inputDir)!.FullName;
     var output = command == ingest ? result.GetValue(report) : null;
     if (output is not null && (output.FullName.StartsWith(Path.TrimEndingDirectorySeparator(dir) + Path.DirectorySeparatorChar,
@@ -66,7 +81,7 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
         }
 
         var options = host.Services.GetRequiredService<IOptions<IngestOptions>>().Value;
-        var plan = await InputPlanner.InspectAsync(dir, options, scope, ct);
+        var plan = await InputPlanner.InspectAsync(dir, options, scope, sampleFiles, ct);
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             mode = scope.Subset ? "subset" : "operational",
@@ -83,7 +98,7 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
         if (command == verify)
         {
             var verifier = host.Services.GetRequiredService<Verifier>();
-            var verified = await verifier.RunAsync(plan, scope.Subset, result.GetValue(sample), ct);
+            var verified = await verifier.RunAsync(plan, scope.Subset, ct);
             return verified ? ExitCode.Success : ExitCode.VerificationMismatch;
         }
 
