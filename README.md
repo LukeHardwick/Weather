@@ -250,7 +250,7 @@ For reads alone, point the environment variable at a populated schema for the sa
 
 Warnings are errors (`AnalysisLevel` latest-recommended, code style enforced in build), with central package
 versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-scoped namespaces,
-`_camelCase` private fields, braces always. Tests run on xunit v3 through Microsoft.Testing.Platform (`global.json`).
+`_camelCase` private fields, braces always. Tests run on NUnit 5 through Microsoft.Testing.Platform (`global.json`).
 
 ## How data is stored
 

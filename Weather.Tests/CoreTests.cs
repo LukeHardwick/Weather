@@ -23,87 +23,87 @@ internal static class TestSlabs
 
 public class GridTests
 {
-    [Fact]
+    [Test]
     public void GridMatchesFirstAndLastCellCentresInMetOfficeFiles()
     {
         // Independent axis endpoints from the 2 December 2026 pressure-level temperature file.
-        Assert.Equal(-179.9296875, GlobalGrid.Lon(0));
-        Assert.Equal(179.9296875, GlobalGrid.Lon(2559));
-        Assert.Equal(-89.953125, GlobalGrid.Lat(0));
-        Assert.Equal(89.953125, GlobalGrid.Lat(1919));
+        Assert.That(GlobalGrid.Lon(0), Is.EqualTo(-179.9296875));
+        Assert.That(GlobalGrid.Lon(2559), Is.EqualTo(179.9296875));
+        Assert.That(GlobalGrid.Lat(0), Is.EqualTo(-89.953125));
+        Assert.That(GlobalGrid.Lat(1919), Is.EqualTo(89.953125));
     }
 
-    [Fact]
+    [Test]
     public void MissionLand_MapsToExpectedCells()
     {
         var cellRange = GlobalGrid.RangeFor(BoundingBox.MissionLand);
-        Assert.True(GlobalGrid.Lat(cellRange.I0) >= 17 && GlobalGrid.Lat(cellRange.I0 - 1) < 17);
-        Assert.True(GlobalGrid.Lat(cellRange.I1) <= 43 && GlobalGrid.Lat(cellRange.I1 + 1) > 43);
-        Assert.True(GlobalGrid.Lon(cellRange.J0) >= -64 && GlobalGrid.Lon(cellRange.J0 - 1) < -64);
-        Assert.True(GlobalGrid.Lon(cellRange.J1) <= -32 && GlobalGrid.Lon(cellRange.J1 + 1) > -32);
+        Assert.That(GlobalGrid.Lat(cellRange.I0) >= 17 && GlobalGrid.Lat(cellRange.I0 - 1) < 17, Is.True);
+        Assert.That(GlobalGrid.Lat(cellRange.I1) <= 43 && GlobalGrid.Lat(cellRange.I1 + 1) > 43, Is.True);
+        Assert.That(GlobalGrid.Lon(cellRange.J0) >= -64 && GlobalGrid.Lon(cellRange.J0 - 1) < -64, Is.True);
+        Assert.That(GlobalGrid.Lon(cellRange.J1) <= -32 && GlobalGrid.Lon(cellRange.J1 + 1) > -32, Is.True);
 
         var aligned = TileScheme.AlignToTiles(cellRange);
-        Assert.Equal(new CellRange(1120, 1439, 800, 1055), aligned);
+        Assert.That(aligned, Is.EqualTo(new CellRange(1120, 1439, 800, 1055)));
     }
 
 }
 
 public class FileNameTests
 {
-    [Fact]
+    [Test]
     public void Parses_ReferenceTime_Lead_AndParameter()
     {
         var file = MetOfficeFileName.TryParse("/data/x/20261202T0600Z-PT0006H00M-temperature_on_pressure_levels.nc")!;
-        Assert.Equal(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc), file.ReferenceTime);
-        Assert.Equal(6, file.LeadHours);
-        Assert.Equal("temperature_on_pressure_levels", file.ParameterCode);
+        Assert.That(file.ReferenceTime, Is.EqualTo(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)));
+        Assert.That(file.LeadHours, Is.EqualTo(6));
+        Assert.That(file.ParameterCode, Is.EqualTo("temperature_on_pressure_levels"));
     }
 
-    [Fact]
+    [Test]
     public void Keeps_PeriodSuffix_InParameterCode()
     {
         var file = MetOfficeFileName.TryParse("20261202T0100Z-PT0001H00M-precipitation_accumulation-PT01H.nc")!;
-        Assert.Equal("precipitation_accumulation-PT01H", file.ParameterCode);
+        Assert.That(file.ParameterCode, Is.EqualTo("precipitation_accumulation-PT01H"));
     }
 
-    [Fact]
-    public void Ignores_OtherFiles() => Assert.Null(MetOfficeFileName.TryParse("notes.nc"));
+    [Test]
+    public void Ignores_OtherFiles() => Assert.That(MetOfficeFileName.TryParse("notes.nc"), Is.Null);
 }
 
 public class TileBuilderTests
 {
-    [Fact]
+    [Test]
     public void Tile_HoldsLevelRowColumn_InOrder()
     {
         var range = new CellRange(0, 31, 0, 63);
         using var slab = TestSlabs.Make(range, new float[2048], [.. Enumerable.Range(0, 2048).Select(n => (float)n)]);
         using var batch = TileBuilder.Build(slab);
-        Assert.Equal(2, batch.Count);
+        Assert.That(batch.Count, Is.EqualTo(2));
         var right = batch.Tiles.Single(t => t.TileX == 1);
-        Assert.Equal(96f, new TileCodec(2, right.Data.Span).ReadCell(1, 32));
-        Assert.Equal(1056, TileScheme.ValueIndex(1, 1, 0));
+        Assert.That(new TileCodec(2, right.Data.Span).ReadCell(1, 32), Is.EqualTo(96f));
+        Assert.That(TileScheme.ValueIndex(1, 1, 0), Is.EqualTo(1056));
     }
 
-    [Fact]
+    [Test]
     public void TileSchemeClipsAtTileBoundaries()
     {
-        Assert.Equal(((short)1, (short)2, 1, 0), TileScheme.Locate(33, 64));
+        Assert.That(TileScheme.Locate(33, 64), Is.EqualTo(((short)1, (short)2, 1, 0)));
         var area = new CellRange(31, 31, 31, 32);
-        Assert.Equal((0, 0, 0, 1), TileScheme.TileRange(area));
+        Assert.That(TileScheme.TileRange(area), Is.EqualTo((0, 0, 0, 1)));
         var destination = new float[2];
         var tile = Enumerable.Range(0, 1024).Select(i => (float)i).ToArray();
         TileScheme.CopyLevelIntoArea(0, 0, tile, area, destination);
         TileScheme.CopyLevelIntoArea(0, 1, tile, area, destination);
-        Assert.Equal([1023f, 992f], destination);
+        Assert.That(destination, Is.EqualTo<float[]>([1023f, 992f]));
     }
 
-    [Fact]
+    [Test]
     public void TileBatch_ThrowsAfterDispose_AndAllowsDoubleDispose()
     {
         var range = new CellRange(0, 31, 0, 31);
         using var slab = TestSlabs.Make(range, new float[1024]);
         var batch = TileBuilder.Build(slab);
-        Assert.Equal(2056, batch.TotalDataBytes);
+        Assert.That(batch.TotalDataBytes, Is.EqualTo(2056));
         batch.Dispose();
         batch.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = batch.Tiles);
@@ -111,7 +111,7 @@ public class TileBuilderTests
         Assert.Throws<ObjectDisposedException>(() => _ = batch.TotalDataBytes);
     }
 
-    [Fact]
+    [Test]
     public void FieldSlab_ThrowsAfterDispose_AndAllowsDoubleDispose()
     {
         var range = new CellRange(0, 1, 0, 3);
@@ -122,21 +122,21 @@ public class TileBuilderTests
         Assert.Throws<ObjectDisposedException>(() => _ = slab.LevelSpan(0));
     }
 
-    [Fact]
+    [Test]
     public void TileBuilder_HandlesEmptyRange_AndValidatesArguments()
     {
         var range = new CellRange(0, 31, 0, 95);
         using var slab = TestSlabs.Make(range, new float[3072]);
         using var single = TileBuilder.Build(slab);
-        Assert.Equal(3, single.Count);
+        Assert.That(single.Count, Is.EqualTo(3));
         using var empty = TestSlabs.Make(new CellRange(0, -1, 0, -1), Array.Empty<float>());
         using var batch = TileBuilder.Build(empty);
-        Assert.Empty(batch.Tiles);
+        Assert.That(batch.Tiles, Is.Empty);
         using var unaligned = TestSlabs.Make(new CellRange(1, 32, 0, 95), new float[3072]);
         Assert.Throws<ArgumentException>(() => TileBuilder.Build(unaligned));
     }
 
-    [Fact]
+    [Test]
     public void FieldSlab_ThrowsOnOutOfRangeLevelIndex()
     {
         using var slab = TestSlabs.Make(new CellRange(0, 1, 0, 1), [1f, 2f, 3f, 4f]);
@@ -145,14 +145,14 @@ public class TileBuilderTests
         Assert.Throws<ArgumentOutOfRangeException>(() => _ = slab.LevelSpan(1));
     }
 
-    [Fact]
+    [Test]
     public void MetOfficeFileName_TryParse_ReturnsNullOnInvalidDateOrOverflow()
     {
-        Assert.Null(MetOfficeFileName.TryParse("/in/20261399T9999Z-PT0006H00M-temperature_at_screen_level.nc"));
-        Assert.Null(MetOfficeFileName.TryParse("/in/20261202T0000Z-PT9999999999H00M-temperature_at_screen_level.nc"));
+        Assert.That(MetOfficeFileName.TryParse("/in/20261399T9999Z-PT0006H00M-temperature_at_screen_level.nc"), Is.Null);
+        Assert.That(MetOfficeFileName.TryParse("/in/20261202T0000Z-PT9999999999H00M-temperature_at_screen_level.nc"), Is.Null);
     }
 
-    [Fact]
+    [Test]
     public void GlobalGrid_RangeFor_RejectsNonFiniteCoordinates()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => GlobalGrid.RangeFor(new BoundingBox(double.NaN, 10, 0, 10)));

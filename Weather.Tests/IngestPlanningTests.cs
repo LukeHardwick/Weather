@@ -16,7 +16,7 @@ public class IngestPlanningTests
             $"{dir}/{MetOfficeFileName.FormatTime(valid)}-PT{leadHours:D4}H{leadMinutes:D2}M-{param}.nc")!;
     }
 
-    [Fact]
+    [Test]
     public void FindDuplicates_DetectsCopiesInSubfolders_AndIgnoresOtherRuns()
     {
         var files = new[]
@@ -30,13 +30,15 @@ public class IngestPlanningTests
 
         var duplicates = IngestFileDiscovery.FindDuplicates(files);
 
-        Assert.Equal(2, duplicates.Count);
-        Assert.Equal(
-            ["/in/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc", "/in/retry/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc"],
-            duplicates[0].Select(f => f.Path));
+        Assert.That(duplicates.Count, Is.EqualTo(2));
+        Assert.That(duplicates[0].Select(f => f.Path), Is.EqualTo<string[]>(
+        [
+            "/in/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc",
+            "/in/retry/20261202T0000Z-PT0000H00M-temperature_at_screen_level.nc",
+        ]));
     }
 
-    [Fact]
+    [Test]
     public void FilterFiles_AppliesMinMaxLeadAndParameterCodes_WithOrographyCarveout()
     {
         var files = new[]
@@ -58,18 +60,18 @@ public class IngestPlanningTests
 
         var filtered = files.Where(f => IngestFileDiscovery.MatchesSubset(f, options)).ToList();
 
-        Assert.Equal(
-            [
+        Assert.That(filtered.Select(f => (f.ParameterCode, f.LeadMinutes)),
+            Is.EqualTo(new[]
+            {
                 ("height_of_orography", 0),
                 ("temperature_at_screen_level", 60),
                 ("temperature_at_screen_level", 360),
                 ("precipitation_accumulation-PT01H", 60),
                 ("precipitation_accumulation-PT01H", 360),
-            ],
-            filtered.Select(f => (f.ParameterCode, f.LeadMinutes)));
+            }));
     }
 
-    [Fact]
+    [Test]
     public void FilterFiles_ExplicitParametersList_DoesNotForceStaticOrography()
     {
         var files = new[]
@@ -88,163 +90,160 @@ public class IngestPlanningTests
 
         var filtered = files.Where(f => IngestFileDiscovery.MatchesSubset(f, options)).ToList();
 
-        Assert.Equal(
-            ["temperature_at_screen_level", "wind_speed_at_10m"],
-            filtered.Select(f => f.ParameterCode));
+        Assert.That(filtered.Select(f => f.ParameterCode), Is.EqualTo<string[]>(["temperature_at_screen_level", "wind_speed_at_10m"]));
     }
 
-    [Fact]
+    [Test]
     public void IngestOptions_RejectsMinLeadGreaterThanMaxLead()
     {
         var invalid = new IngestOptions { MinLeadHours = 7, MaxLeadHours = 6 };
         var results = new List<ValidationResult>();
-        Assert.False(Validator.TryValidateObject(invalid, new ValidationContext(invalid), results, validateAllProperties: true));
+        Assert.That(Validator.TryValidateObject(invalid, new ValidationContext(invalid), results, validateAllProperties: true), Is.False);
 
         var valid = new IngestOptions { MinLeadHours = 1, MaxLeadHours = 6 };
         results.Clear();
-        Assert.True(Validator.TryValidateObject(valid, new ValidationContext(valid), results, validateAllProperties: true));
+        Assert.That(Validator.TryValidateObject(valid, new ValidationContext(valid), results, validateAllProperties: true), Is.True);
     }
 
-    [Fact]
+    [Test]
     public void WithDefaultCommandTimeout_SetsDefault_WithoutOverridingExplicitValue()
     {
         var defaulted = new NpgsqlConnectionStringBuilder(
             WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather"));
-        Assert.Equal(WeatherConfiguration.DefaultCommandTimeoutSeconds, defaulted.CommandTimeout);
+        Assert.That(defaulted.CommandTimeout, Is.EqualTo(WeatherConfiguration.DefaultCommandTimeoutSeconds));
 
         var zeroOverride = new NpgsqlConnectionStringBuilder(
             WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;Command Timeout=0"));
-        Assert.Equal(0, zeroOverride.CommandTimeout);
+        Assert.That(zeroOverride.CommandTimeout, Is.EqualTo(0));
 
         var synonymOverride = new NpgsqlConnectionStringBuilder(
             WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;CommandTimeout=60"));
-        Assert.Equal(60, synonymOverride.CommandTimeout);
+        Assert.That(synonymOverride.CommandTimeout, Is.EqualTo(60));
 
         var explicitDefaultOverride = new NpgsqlConnectionStringBuilder(
             WeatherConfiguration.WithDefaultCommandTimeout("Host=localhost;Database=weather;Command Timeout=30"));
-        Assert.Equal(30, explicitDefaultOverride.CommandTimeout);
+        Assert.That(explicitDefaultOverride.CommandTimeout, Is.EqualTo(30));
     }
 
-    [Fact]
+    [Test]
     public void PartitionNameFor_FormatsUtcDateMatchingDatabaseFunction()
     {
-        Assert.Equal("tile_20261202", TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)));
-        Assert.Equal("tile_20261202", TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 18, 30, 0, DateTimeKind.Utc)));
-        Assert.Equal("tile_20261202", TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 6, 0, 0, DateTimeKind.Unspecified)));
+        Assert.That(TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc)), Is.EqualTo("tile_20261202"));
+        Assert.That(TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 18, 30, 0, DateTimeKind.Utc)), Is.EqualTo("tile_20261202"));
+        Assert.That(TileStore.PartitionNameFor(new DateTime(2026, 12, 2, 6, 0, 0, DateTimeKind.Unspecified)), Is.EqualTo("tile_20261202"));
 
         var local = new DateTime(2026, 12, 2, 23, 30, 0, DateTimeKind.Local);
-        Assert.Equal($"tile_{local.ToUniversalTime():yyyyMMdd}", TileStore.PartitionNameFor(local));
+        Assert.That(TileStore.PartitionNameFor(local), Is.EqualTo($"tile_{local.ToUniversalTime():yyyyMMdd}"));
     }
 
-    [Fact]
+    [Test]
     public void IngestOptions_FreezeAfterLoadDefaultsToTrue()
     {
-        Assert.True(new IngestOptions().FreezeAfterLoad);
+        Assert.That(new IngestOptions().FreezeAfterLoad, Is.True);
     }
 
-    [Fact]
+    [Test]
     public void SplitBands_KeepsSmallCoveragesSingleBand_AndSplitsWorldPressureInto128RowBands()
     {
         var missionLand = new CellRange(1120, 1439, 800, 1055); // 320x256
         var world = new CellRange(0, 1919, 0, 2559); // 1920x2560
 
-        Assert.Single(TileScheme.SplitBands(missionLand, levelCount: 37));
-        Assert.Single(TileScheme.SplitBands(world, levelCount: 1));
+        Assert.That(TileScheme.SplitBands(missionLand, levelCount: 37), Has.Exactly(1).Items);
+        Assert.That(TileScheme.SplitBands(world, levelCount: 1), Has.Exactly(1).Items);
 
         var worldPressure = TileScheme.SplitBands(world, levelCount: 37);
-        Assert.Equal(15, worldPressure.Count); // 1920 / 128 = 15 exact bands
-        Assert.All(worldPressure, b =>
+        Assert.That(worldPressure.Count, Is.EqualTo(15)); // 1920 / 128 = 15 exact bands
+        foreach (var b in worldPressure)
         {
-            Assert.Equal(128, b.Rows);
-            Assert.Equal(2560, b.Cols);
-        });
-        Assert.Equal(0, worldPressure[0].I0);
-        Assert.Equal(1919, worldPressure[^1].I1);
+            Assert.That(b.Rows, Is.EqualTo(128));
+            Assert.That(b.Cols, Is.EqualTo(2560));
+        }
+        Assert.That(worldPressure[0].I0, Is.EqualTo(0));
+        Assert.That(worldPressure[^1].I1, Is.EqualTo(1919));
         for (var i = 1; i < worldPressure.Count; i++)
         {
-            Assert.Equal(worldPressure[i - 1].I1 + 1, worldPressure[i].I0);
+            Assert.That(worldPressure[i].I0, Is.EqualTo(worldPressure[i - 1].I1 + 1));
         }
     }
 
-    [Fact]
+    [Test]
     public void WorkerBudgetBoundsWorldBandsAndReservesTheCoverageConnection()
     {
         var world = new CellRange(0, 1919, 0, 2559);
         var band = TileScheme.SplitBands(world, 20)[0];
         var budget = WorkerBudget.ForBand(band, 20, 256, 4);
-        Assert.InRange(budget.Decoders, 1, 3);
-        Assert.Equal(budget.Decoders, budget.Writers);
+        Assert.That(budget.Decoders, Is.InRange(1, 3));
+        Assert.That(budget.Writers, Is.EqualTo(budget.Decoders));
         using var source = NpgsqlDataSource.Create("Host=localhost;Maximum Pool Size=3");
         var mission = WorkerBudget.ForBand(new CellRange(0, 319, 0, 255), 20, 10, new TileStore(source).WriterLimit);
-        Assert.Equal(new WorkerBudget(10, 2), mission);
+        Assert.That(mission, Is.EqualTo(new WorkerBudget(10, 2)));
     }
 
-    [Fact]
+    [Test]
     public void ReportsSeparateSkippedSupersededAndFallbackCounts()
     {
         var names = DatasetDefinition.Current.Expected(new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc));
-        var plan = Assert.Single(InputPlanner.Plan(names, new(), new()));
+        var plan = InputPlanner.Plan(names, new(), new()).Single();
         var summary = new IngestSummary(plan, 42, 2, 2) { SkippedFiles = 301 };
         var day = new DateOnly(2026, 12, 2);
         summary.Record(new TileWriteResult(true, 80, 123, 2), day);
         summary.Record(default, day.AddDays(1));
-        Assert.Equal(day, Assert.Single(summary.Partitions));
+        Assert.That(summary.Partitions.Single(), Is.EqualTo(day));
         summary.Fail(database: true);
-        Assert.Equal(305, summary.DiscoveredFiles);
-        Assert.Equal(1, summary.WrittenFiles);
-        Assert.Equal(1, summary.SupersededFiles);
-        Assert.Equal(1, summary.FailedFiles);
-        Assert.Equal(1, summary.UnfinishedFiles);
+        Assert.That(summary.DiscoveredFiles, Is.EqualTo(305));
+        Assert.That(summary.WrittenFiles, Is.EqualTo(1));
+        Assert.That(summary.SupersededFiles, Is.EqualTo(1));
+        Assert.That(summary.FailedFiles, Is.EqualTo(1));
+        Assert.That(summary.UnfinishedFiles, Is.EqualTo(1));
         summary.Uncertain("unknown.nc");
-        Assert.Equal("unknown.nc", Assert.Single(summary.UncertainCommits));
-        Assert.Equal(1, summary.UnfinishedFiles);
-        Assert.Equal(1, summary.FailedFiles);
-        Assert.Equal(78, summary.PackedTiles);
-        Assert.Equal(2, summary.FallbackTiles);
+        Assert.That(summary.UncertainCommits.Single(), Is.EqualTo("unknown.nc"));
+        Assert.That(summary.UnfinishedFiles, Is.EqualTo(1));
+        Assert.That(summary.FailedFiles, Is.EqualTo(1));
+        Assert.That(summary.PackedTiles, Is.EqualTo(78));
+        Assert.That(summary.FallbackTiles, Is.EqualTo(2));
     }
 
-    [Theory]
-    [InlineData(true, null, false)]
-    [InlineData(true, -6, true)]
-    [InlineData(true, 0, false)]
-    [InlineData(true, 6, true)]
-    [InlineData(false, null, false)]
-    [InlineData(false, -6, false)]
-    [InlineData(false, 0, false)]
-    [InlineData(false, 6, true)]
+    [TestCase(true, null, false)]
+    [TestCase(true, -6, true)]
+    [TestCase(true, 0, false)]
+    [TestCase(true, 6, true)]
+    [TestCase(false, null, false)]
+    [TestCase(false, -6, false)]
+    [TestCase(false, 0, false)]
+    [TestCase(false, 6, true)]
     public void FieldOwnershipDependsOnExistingRun(bool terrain, int? ownerOffset, bool superseded)
     {
         var incoming = MetOfficeFileName.ParseTime("20261202T0600Z");
         DateTime? owner = ownerOffset.HasValue ? incoming.AddHours(ownerOffset.Value) : null;
-        Assert.Equal(superseded, TileStore.IsSuperseded(terrain, owner, incoming));
+        Assert.That(TileStore.IsSuperseded(terrain, owner, incoming), Is.EqualTo(superseded));
     }
 
-    [Fact]
+    [Test]
     public void ExitCodePrioritisesDatabaseAndProcessingErrorsOverIncompleteRunsAndMaintenance()
     {
         var names = DatasetDefinition.Current.Expected(MetOfficeFileName.ParseTime("20261202T0000Z"));
-        var run = Assert.Single(InputPlanner.Plan(names, new(), new()));
+        var run = InputPlanner.Plan(names, new(), new()).Single();
         var summary = new IngestSummary(run, 42, 1, 1) { Status = RunStatus.Partial };
-        Assert.Equal(0, ExitCode.DetermineExitCode([summary], subset: true));
+        Assert.That(ExitCode.DetermineExitCode([summary], subset: true), Is.EqualTo(0));
         summary.MaintenanceFailures.Add("tile_20261202");
-        Assert.Equal(8, ExitCode.DetermineExitCode([summary], subset: true));
-        Assert.Equal(6, ExitCode.DetermineExitCode([summary], subset: false));
+        Assert.That(ExitCode.DetermineExitCode([summary], subset: true), Is.EqualTo(8));
+        Assert.That(ExitCode.DetermineExitCode([summary], subset: false), Is.EqualTo(6));
         summary.Fail(database: false);
-        Assert.Equal(7, ExitCode.DetermineExitCode([summary], subset: false));
+        Assert.That(ExitCode.DetermineExitCode([summary], subset: false), Is.EqualTo(7));
         summary.Fail(database: true);
-        Assert.Equal(5, ExitCode.DetermineExitCode([summary], subset: false));
+        Assert.That(ExitCode.DetermineExitCode([summary], subset: false), Is.EqualTo(5));
     }
 
-    [Fact]
+    [Test]
     public void SubsetLeadsRespectTerrainAnalysisAndIntervalCadence()
     {
         var fields = DatasetDefinition.Current.Parameters;
-        Assert.False(fields["height_of_orography"].SupportsLead(12, subset: true));
-        Assert.True(fields["temperature_at_screen_level"].SupportsLead(0, subset: true));
+        Assert.That(fields["height_of_orography"].SupportsLead(12, subset: true), Is.False);
+        Assert.That(fields["temperature_at_screen_level"].SupportsLead(0, subset: true), Is.True);
         var gust = fields["wind_gust_at_10m_max-PT03H"];
-        Assert.False(gust.SupportsLead(0, subset: true));
-        Assert.False(gust.SupportsLead(7, subset: true));
-        Assert.True(gust.SupportsLead(9, subset: true));
-        Assert.False(gust.SupportsLead(9, subset: false));
+        Assert.That(gust.SupportsLead(0, subset: true), Is.False);
+        Assert.That(gust.SupportsLead(7, subset: true), Is.False);
+        Assert.That(gust.SupportsLead(9, subset: true), Is.True);
+        Assert.That(gust.SupportsLead(9, subset: false), Is.False);
     }
 }

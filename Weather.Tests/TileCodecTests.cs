@@ -6,7 +6,7 @@ public sealed class TileCodecTests
 {
     private static readonly CellRange Range = new(0, 31, 0, 31);
 
-    [Fact]
+    [Test]
     public void PacksIndependentLevelsIncludingTopCodesAndSubnormals()
     {
         var codes = new float[1024];
@@ -20,22 +20,21 @@ public sealed class TileCodecTests
         float[][] source = [codes, tiny, Enumerable.Repeat(-3.5f, 1024).ToArray(), new float[1024]];
         using var slab = TestSlabs.Make(Range, source);
         using var batch = TileBuilder.Build(slab);
-        var data = Assert.Single(batch.Tiles).Data.Span;
-        Assert.Equal(4 * 2056, data.Length);
-        Assert.Equal(0, BitConverter.ToInt32(data));
-        Assert.Equal(254, data[8 + 2]);
-        Assert.Equal(255, data[8 + 1024 + 2]);
-        Assert.Equal(255, data[8 + 1023]);
-        Assert.Equal(255, data[8 + 1024 + 1023]);
+        var data = batch.Tiles.Single().Data.Span;
+        Assert.That(data.Length, Is.EqualTo(4 * 2056));
+        Assert.That(BitConverter.ToInt32(data), Is.EqualTo(0));
+        Assert.That(data[8 + 2], Is.EqualTo(254));
+        Assert.That(data[8 + 1024 + 2], Is.EqualTo(255));
+        Assert.That(data[8 + 1023], Is.EqualTo(255));
+        Assert.That(data[8 + 1024 + 1023], Is.EqualTo(255));
         CheckValues(data, source);
     }
 
-    [Theory]
-    [InlineData(65536f)]
-    [InlineData(float.PositiveInfinity)]
-    [InlineData(float.NegativeInfinity)]
-    [InlineData(float.NaN)]
-    [InlineData(float.MaxValue)]
+    [TestCase(65536f)]
+    [TestCase(float.PositiveInfinity)]
+    [TestCase(float.NegativeInfinity)]
+    [TestCase(float.NaN)]
+    [TestCase(float.MaxValue)]
     public void LastLevelFailureRewritesEveryLevelAsRaw(float invalid)
     {
         var first = Enumerable.Repeat(-0f, 1024).ToArray();
@@ -51,9 +50,9 @@ public sealed class TileCodecTests
 
         using var slab = TestSlabs.Make(Range, first, last);
         using var batch = TileBuilder.Build(slab);
-        var data = Assert.Single(batch.Tiles).Data.Span;
-        Assert.Equal(8192, data.Length);
-        Assert.Equal(0, BitConverter.ToInt32(data[4..]));
+        var data = batch.Tiles.Single().Data.Span;
+        Assert.That(data.Length, Is.EqualTo(8192));
+        Assert.That(BitConverter.ToInt32(data[4..]), Is.EqualTo(0));
         CheckValues(data, [first, last]);
     }
 
@@ -67,21 +66,21 @@ public sealed class TileCodecTests
             for (var cellIndex = 0; cellIndex < decoded.Length; cellIndex++)
             {
                 var expectedBits = BitConverter.SingleToInt32Bits(source[levelIndex][cellIndex] == 0 ? 0f : source[levelIndex][cellIndex]);
-                Assert.Equal(expectedBits, BitConverter.SingleToInt32Bits(decoded[cellIndex]));
-                Assert.Equal(expectedBits, BitConverter.SingleToInt32Bits(codec.ReadCell(levelIndex, cellIndex)));
+                Assert.That(BitConverter.SingleToInt32Bits(decoded[cellIndex]), Is.EqualTo(expectedBits));
+                Assert.That(BitConverter.SingleToInt32Bits(codec.ReadCell(levelIndex, cellIndex)), Is.EqualTo(expectedBits));
             }
         }
     }
 
-    [Fact]
+    [Test]
     public void VerificationRequiresCanonicalStoredZero()
     {
-        Assert.True(Weather.Ingest.Verifier.MatchesSource(0f, -0f));
-        Assert.False(Weather.Ingest.Verifier.MatchesSource(-0f, 0f));
-        Assert.False(Weather.Ingest.Verifier.MatchesSource(-0f, -0f));
+        Assert.That(Weather.Ingest.Verifier.MatchesSource(0f, -0f), Is.True);
+        Assert.That(Weather.Ingest.Verifier.MatchesSource(-0f, 0f), Is.False);
+        Assert.That(Weather.Ingest.Verifier.MatchesSource(-0f, -0f), Is.False);
     }
 
-    [Fact]
+    [Test]
     public void InvalidShapesAreRejected()
     {
         var bytes = new byte[4096];
@@ -93,7 +92,7 @@ public sealed class TileCodecTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new TileCodec(1, bytes).DecodeLevel(1, new float[1024]));
     }
 
-    [Fact]
+    [Test]
     public void MixedBatchAccountsForFallbackAndReleasesPooledStorage()
     {
         var range = new CellRange(0, 31, 0, 63);
@@ -101,9 +100,9 @@ public sealed class TileCodecTests
         values[32] = float.NaN;
         using var slab = TestSlabs.Make(range, values);
         using var batch = TileBuilder.Build(slab);
-        Assert.Equal(2056 + 4096, batch.TotalDataBytes);
-        Assert.Equal(2056, batch.Tiles[0].Data.Length);
-        Assert.Equal(4096, batch.Tiles[1].Data.Length);
+        Assert.That(batch.TotalDataBytes, Is.EqualTo(2056 + 4096));
+        Assert.That(batch.Tiles[0].Data.Length, Is.EqualTo(2056));
+        Assert.That(batch.Tiles[1].Data.Length, Is.EqualTo(4096));
         batch.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = batch.TotalDataBytes);
     }
