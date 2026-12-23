@@ -87,7 +87,7 @@ dotnet_sort_system_directives_first = true
 dotnet_diagnostic.CA2007.severity = none
 
 # Test names use underscores (Method_Condition_Result).
-[tests/**.cs]
+[Weather.Tests/**.cs]
 dotnet_diagnostic.CA1707.severity = none
 
 # EF Core migrations are generated code.
@@ -98,6 +98,6 @@ dotnet_diagnostic.IDE0011.severity = none
 dotnet_diagnostic.IDE0005.severity = none
 
 # BenchmarkDotNet: method names appear in the results tables, and benchmarks/setups must be instance methods.
-[benchmarks/**.cs]
+[Weather.*Benchmarks/**.cs]
 dotnet_diagnostic.CA1707.severity = none
 dotnet_diagnostic.CA1822.severity = none

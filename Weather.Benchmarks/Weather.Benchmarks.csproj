@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Weather.Core\Weather.Core.csproj" />
+    <ProjectReference Include="..\Weather.Core\Weather.Core.csproj" />
     <PackageReference Include="BenchmarkDotNet" />
   </ItemGroup>
 

@@ -15,25 +15,27 @@ New contributors can [follow one forecast through the codebase](docs/architectur
 
 ## Layout
 
+Open `Weather.slnx` in Visual Studio. Each project has its own folder beside the solution file.
+
 | Path | What |
 |---|---|
-| `benchmarks/Weather.ReadBenchmarks` | Four-run fixture and source-checked reads. |
-| `src/Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder. No database code. |
-| `src/Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, `CoverageLayout`, migrations, `TileStore`, binary COPY writer. |
-| `src/Weather.Ingest` | Command-line ingester and band-streaming verifier. |
-| `benchmarks/Weather.Benchmarks` | NetCDF, tile encoding and allocation measurements. |
-| `tests/Weather.Tests` | Unit tests, plus PostgreSQL `PartitionTests` (skipped without a connection string). |
+| `Weather.Core` | Grid maths, PureHDF NetCDF reader, tile builder. No database code. |
+| `Weather.Data` | EF Core context, entities, `IEntityTypeConfiguration` classes, `CoverageLayout`, migrations, `TileStore`, binary COPY writer. |
+| `Weather.Ingest` | Command-line ingester and band-streaming verifier. |
+| `Weather.Tests` | Unit tests, plus PostgreSQL `PartitionTests` (skipped without a connection string). |
+| `Weather.Benchmarks` | NetCDF, tile encoding and allocation measurements. |
+| `Weather.ReadBenchmarks` | Four-run fixture and source-checked reads. |
 | `scripts/download-run.sh` | Downloads a run from the public AWS bucket, on a machine that has internet access. |
 | `scripts/timed-ingest.sh` | Measures four starts in a new disposable schema. |
 | `docker-compose.yml` | Optional: a local PostgreSQL 17 for development. Any PostgreSQL 17 server works. |
 
 ## Configuration
 
-Settings come from `src/Weather.Ingest/appsettings.json`, then user secrets (Development only), then environment
+Settings come from `Weather.Ingest/appsettings.json`, then user secrets (Development only), then environment
 variables (`Ingest__*`, `ConnectionStrings__Weather`). The database commands require `ConnectionStrings:Weather`:
 
 ```bash
-dotnet user-secrets set ConnectionStrings:Weather "Host=...;Database=weather;Username=...;Password=..." --project src/Weather.Data
+dotnet user-secrets set ConnectionStrings:Weather "Host=...;Database=weather;Username=...;Password=..." --project Weather.Data
 # or
 export ConnectionStrings__Weather="Host=...;Database=weather;Username=...;Password=..."
 ```
@@ -54,9 +56,9 @@ Use the .NET 10 SDK and an empty PostgreSQL 17 database. Run from the repository
 ```sh
 dotnet tool restore
 dotnet build Weather.slnx -c Release
-dotnet tool run dotnet-ef database update --project src/Weather.Data --configuration Release --no-build
-dotnet run --no-build -c Release --project src/Weather.Ingest -- ingest data/raw/20261202T0000Z
-dotnet run --no-build -c Release --project src/Weather.Ingest -- verify data/raw/20261202T0000Z --files 40
+dotnet tool run dotnet-ef database update --project Weather.Data --configuration Release --no-build
+dotnet run --no-build -c Release --project Weather.Ingest -- ingest data/raw/20261202T0000Z
+dotnet run --no-build -c Release --project Weather.Ingest -- verify data/raw/20261202T0000Z --files 40
 ```
 
 ### Schema and publication
@@ -69,10 +71,10 @@ Each run records its full operational manifest in `expected_file`, including whe
 
 ### Input contract
 
-The CLI searches recursively for canonical Met Office filenames. Operational mode checks each discovered reference cycle against the [v1 schedule](src/Weather.Ingest/DatasetDefinition.cs). A complete drop has 305 exact keys. The raw directory can also hold dynamic analyses and longer forecasts outside leads 1–6. Without a requested day the CLI makes no claim about cycles absent from the directory.
+The CLI searches recursively for canonical Met Office filenames. Operational mode checks each discovered reference cycle against the [v1 schedule](Weather.Ingest/DatasetDefinition.cs). A complete drop has 305 exact keys. The raw directory can also hold dynamic analyses and longer forecasts outside leads 1–6. Without a requested day the CLI makes no claim about cycles absent from the directory.
 
 ```sh
-cli=src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll
+cli=Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll
 # Check the 00Z, 06Z, 12Z and 18Z reference cycles without a database
 dotnet "$cli" audit-input data/raw --day 20261202
 # Ingest all four, optionally saving a new report outside the input directory
@@ -147,7 +149,7 @@ Run `ConnectionStrings__Weather='' dotnet test -c Release` for unit tests. Use `
 
 With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. Set `PGHOST` to the disposable local PostgreSQL Unix socket directory. The test suppresses the server COMMIT reply after COPY, checks durable tuple versions and replays the interrupted selection. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
 
-The Release test runner can also be invoked directly with `dotnet tests/Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
+The Release test runner can also be invoked directly with `dotnet Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
 
 ## Benchmarks
 
@@ -158,7 +160,7 @@ The Release test runner can also be invoked directly with `dotnet tests/Weather.
 Build Release first. The CPU and allocation benchmarks use `data/samples` or an absolute `Benchmarks__SamplesDir` containing pressure temperature and screen temperature files. Measure peak RSS with the real four-start benchmark below. The simulated memory-profile command has been retired.
 
 ```sh
-dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- --filter '*'
+dotnet run --no-build -c Release --project Weather.Benchmarks -- --filter '*'
 ```
 
 For the full MissionLand fixture use macOS and a **disposable PG17 database** with schema creation privileges. Export `ConnectionStrings__Weather` explicitly. Place the four 2 December 2026 drops in `data/raw/20261202T{00,06,12,18}00Z`. Run `scripts/timed-ingest.sh` from the checkout. It creates a unique schema, applies the application migrations, starts four separate CLI processes and checks two 24-hour series against NetCDF. It drops only its generated schema on normal exit or handled failure. A hard kill can leave that schema behind.
@@ -167,7 +169,7 @@ The runner reads the four original directories in place and cross-checks the sel
 
 The [Phase 2 measurements](docs/operational-day/phase2.csv) include separate metadata and digest timings. The [Phase 1 smoke trial](docs/operational-day/phase1.csv) took 10.10 s across four starts and used 433.04 MiB on PG17.12. This single trial has different preparation and instrumentation from the [historical medians](docs/operational-day/README.md).
 
-For reads alone, point the environment variable at a populated schema for the same day and run `dotnet run --no-build -c Release --project benchmarks/Weather.ReadBenchmarks`. It resolves MissionLand and parameter IDs from the database and checks temperature at 850 hPa and cloud amount below 1,000 ft at the crop centre. Each measurement uses one warmup and 100 serial queries, with source reads outside the timer.
+For reads alone, point the environment variable at a populated schema for the same day and run `dotnet run --no-build -c Release --project Weather.ReadBenchmarks`. It resolves MissionLand and parameter IDs from the database and checks temperature at 850 hPa and cloud amount below 1,000 ft at the crop centre. Each measurement uses one warmup and 100 serial queries, with source reads outside the timer.
 
 ## Code rules
 
@@ -204,7 +206,7 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 
 ### Moving aircraft benchmark
 
-Run `dotnet run -c Release --no-build --project benchmarks/Weather.ReadBenchmarks -- --flight`
+Run `dotnet run -c Release --no-build --project Weather.ReadBenchmarks -- --flight`
 against the populated four-run schema with the original files in `data/raw`. One aircraft
 travels east at 450 kt from 30°N, 57°W. The benchmark replays 180 requests at 30-second
 simulated intervals from 05:15 UTC. Each request covers a 100 × 100 km box using a

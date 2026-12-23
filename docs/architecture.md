@@ -1,6 +1,6 @@
 # Weather ingest for contributors
 
-Start with the [CLI guide](../README.md) for setup. To trace a write, open `Ingester.RunAsync` in `Ingester.cs`. For a read, start with `Verifier.cs`. Both files are in `src/Weather.Ingest`.
+Start with the [CLI guide](../README.md) for setup. To trace a write, open `Ingester.RunAsync` in `Ingester.cs`. For a read, start with `Verifier.cs`. Both files are in `Weather.Ingest`.
 
 ## Follow one forecast
 
@@ -43,11 +43,11 @@ Replay the same immutable input. A field transaction either commits in full or r
 
 ## Where to change behaviour
 
-Source files live under `src/Weather.Core`, `src/Weather.Data` and `src/Weather.Ingest`. Test files live under `tests/Weather.Tests`.
+Source files live under `Weather.Core`, `Weather.Data` and `Weather.Ingest`. Test files live under `Weather.Tests`.
 
 | Change | Start here | Check |
 |---|---|---|
-| Parameter schedule or metadata | [Manifest](../src/Weather.Ingest/DatasetDefinition.cs), `DatasetDefinition.cs` | `InputContractTests.cs` and stored manifest compatibility |
+| Parameter schedule or metadata | [Manifest](../Weather.Ingest/DatasetDefinition.cs), `DatasetDefinition.cs` | `InputContractTests.cs` and stored manifest compatibility |
 | Subset leads or static fields | `NetCdfContract.cs`, `InputPlanner.cs` | `IngestPlanningTests.cs` |
 | Coverage or tile dimensions | `CoverageConfiguration.cs`, `TileScheme.cs` | Review migration constraints and packed layout before changing dimensions |
 | Encoding | `TileBuilder.cs`, `TileCodec.cs` | `TileCodecTests.cs` and real source verification |

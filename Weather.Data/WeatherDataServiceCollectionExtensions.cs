@@ -39,7 +39,7 @@ public static class WeatherConfiguration
             ? cs
             : throw new InvalidOperationException(
                 $"Connection string '{ConnectionStringName}' is not configured. Set the environment variable " +
-                $"ConnectionStrings__{ConnectionStringName}, or run: dotnet user-secrets set ConnectionStrings:{ConnectionStringName} \"<connection string>\" --project src/Weather.Data");
+                $"ConnectionStrings__{ConnectionStringName}, or run: dotnet user-secrets set ConnectionStrings:{ConnectionStringName} \"<connection string>\" --project Weather.Data");
 
     /// <summary>
     /// Sets <see cref="NpgsqlConnectionStringBuilder.CommandTimeout"/> to <paramref name="seconds"/> unless the

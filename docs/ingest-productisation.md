@@ -41,8 +41,8 @@ Each phase should leave a buildable tree. Update the progress line at the top of
 | Area | Action |
 |---|---|
 | `tools/Weather.ReadHarness*` | Finish the existing removal. Clean remaining references, launch profiles, obsolete package pins and stale commands. |
-| `benchmarks/Weather.Benchmarks` | Remove legacy memory implementation, EF vs COPY insert comparisons, float32 vs real[] experiments, benchmark-only migrations/context and obsolete WAL experiments. Keep useful NetCDF, codec and allocation measurements against production code. Remove unused friend access. |
-| `benchmarks/Weather.ReadBenchmarks` | Replace paired raw/simple schemas, Compact projections, historical cache comparisons and 25-hour assumptions with a single-schema smoke/performance runner using the production codec. Resolve dataset, coverage and parameter codes in that database. Compare sampled results with source-derived values. |
+| `Weather.Benchmarks` | Remove legacy memory implementation, EF vs COPY insert comparisons, float32 vs real[] experiments, benchmark-only migrations/context and obsolete WAL experiments. Keep useful NetCDF, codec and allocation measurements against production code. Remove unused friend access. |
+| `Weather.ReadBenchmarks` | Replace paired raw/simple schemas, Compact projections, historical cache comparisons and 25-hour assumptions with a single-schema smoke/performance runner using the production codec. Resolve dataset, coverage and parameter codes in that database. Compare sampled results with source-derived values. |
 | `scripts/timed-ingest.sh` | Replace the destructive truncate workflow with a runner restricted to new disposable schemas, using the four local drops. Record elapsed time, RSS, bytes, fallback counts and per-run results. Keep download tooling separate from the product. |
 | Solution and docs | Rename `WeatherSpike.slnx` to `Weather.slnx` and remove spike branding. Keep the three project names. Retain measured results as historical evidence. Archive superseded reports and remove scratch encoder patches, old reproduction instructions, junior SQL and research artifacts from the active workflow after checking ownership and references. |
 
@@ -105,4 +105,4 @@ Each phase should leave a buildable tree. Update the progress line at the top of
 
 ## Resume after compaction
 
-Start with Phase 5. Read the [architecture](architecture.md), [handoff](handoff.md), [expected keys](../src/Weather.Ingest/DatasetDefinition.cs) and working tree status. Preserve the four input directories. Test verification, UTC audits, retention and restoration only in disposable databases.
+Start with Phase 5. Read the [architecture](architecture.md), [handoff](handoff.md), [expected keys](../Weather.Ingest/DatasetDefinition.cs) and working tree status. Preserve the four input directories. Test verification, UTC audits, retention and restoration only in disposable databases.
