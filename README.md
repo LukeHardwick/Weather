@@ -63,7 +63,14 @@ dotnet run --no-build -c Release --project Weather.Ingest -- verify data/raw/202
 
 ### Schema and publication
 
-Deploy `InitialProduction` to a fresh database. The six pre-release migrations have been retired. There is no in-place upgrade. Keep prior databases separate. Both `ingest` and `verify` check the deployed migration history and required relations before input inspection. An incompatible or pending schema returns exit code 4. Neither command applies migrations. `audit-input` remains offline.
+Run `database update` to apply both migrations in order.
+
+1. [`InitialProduction`](Weather.Data/Migrations/20261221132455_InitialProduction.cs) contains the EF-generated tables, indexes and seed data, including `static_tile`.
+2. [`AddTilePartitioning`](Weather.Data/Migrations/20261223093936_AddTilePartitioning.cs) contains the handwritten SQL for LZ4 compression, the partitioned `tile` table and `ensure_tile_partition`. Ingest calls this function to create daily partitions.
+
+If you already applied the combined `InitialProduction`, run the same update. EF records the second migration and keeps your existing partitions and data. **Rolling back to `InitialProduction` drops the forecast tiles.** The retired six-migration spike still requires a separate fresh database.
+
+Both `ingest` and `verify` check the deployed migration history and required relations before input inspection. An incompatible or pending schema returns exit code 4. Neither command applies migrations. `audit-input` remains offline.
 
 Publication is atomic per field. Read `field_availability` by coverage, parameter and valid time for the current reference time, SHA-256, optional interval bounds and tile and level counts. Read `static_availability` by coverage and parameter for terrain. The first terrain run retains ownership. An explicit correction can replace that owner's revision. Newer reference times win forecast overlaps. A query can see fields from different cycles. Join availability to tiles in one statement or use a repeatable-read transaction across multiple statements.
 

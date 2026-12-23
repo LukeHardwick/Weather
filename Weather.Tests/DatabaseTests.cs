@@ -1,8 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Weather.Core;
 using Weather.Data;
+using Weather.Data.Migrations;
 
 namespace Weather.Tests;
 
@@ -47,6 +51,42 @@ public sealed class PartitionTests : IAsyncLifetime
             UPDATE grid SET origin_latitude = 1
             """, ct);
         await Assert.ThrowsAsync<InvalidDataException>(() => CoverageLayout.LoadAsync(db, "MissionLand", ct));
+    }
+
+    [Fact]
+    public async Task PartitionMigrationHandlesFreshAndPreviouslyCombinedSchemas()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var options = new DbContextOptionsBuilder<WeatherDbContext>();
+        WeatherDbContext.Configure(options, _dataSource!);
+        await using var db = new WeatherDbContext(options.Options);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        // Roll back the entire test schema with this transaction, including EF history.
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE SCHEMA weather_migration_test;
+            SET LOCAL search_path TO weather_migration_test;
+            """, ct);
+        var migrator = db.GetService<IMigrator>();
+        await using var script = db.Database.GetDbConnection().CreateCommand();
+        script.Transaction = tx.GetDbTransaction();
+        script.CommandText = migrator.GenerateScript(null, nameof(InitialProduction), MigrationsSqlGenerationOptions.NoTransactions);
+        await script.ExecuteNonQueryAsync(ct);
+        Assert.True(await db.Database.SqlQueryRaw<bool>("""
+            SELECT to_regclass('static_tile') IS NOT NULL AND to_regclass('tile') IS NULL
+               AND to_regprocedure('ensure_tile_partition(timestamptz)') IS NULL AS "Value"
+            """).SingleAsync(ct));
+        script.CommandText = migrator.GenerateScript(nameof(InitialProduction), nameof(AddTilePartitioning),
+            MigrationsSqlGenerationOptions.NoTransactions);
+        await script.ExecuteNonQueryAsync(ct);
+
+        // Old installations have both tile tables but only InitialProduction in their history.
+        await db.Database.ExecuteSqlRawAsync("""
+            SELECT ensure_tile_partition('2099-01-01T00:00:00Z');
+            INSERT INTO tile VALUES ('2099-01-01T00:00:00Z','2099-01-01T00:00:00Z',1,1,0,0,1,repeat('x',2056)::bytea);
+            DELETE FROM "__EFMigrationsHistory" WHERE migration_id = '20261223093936_AddTilePartitioning';
+            """, ct);
+        await script.ExecuteNonQueryAsync(ct);
+        Assert.Equal(1, await db.Tiles.CountAsync(ct));
     }
 
     [Fact]
