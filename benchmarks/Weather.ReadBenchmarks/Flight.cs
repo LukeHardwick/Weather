@@ -27,7 +27,7 @@ internal static class Flight
             throw new InvalidDataException("Missing flight parameters.");
         }
 
-        var frames = Enumerable.Range(0, Requests).Select(i => Route(layout, i)).ToArray();
+        var frames = Enumerable.Range(0, Requests).Select(i => Route(i)).ToArray();
         var expected = ReadSource(fields.Values, frames);
         await using var connection = await source.OpenConnectionAsync();
         foreach (var reuse in new[] { false, true })
@@ -36,7 +36,7 @@ internal static class Flight
         }
     }
 
-    private static Frame Route(CoverageLayout layout, int index)
+    private static Frame Route(int index)
     {
         const double Latitude = 30;
         const double KmPerDegree = 111.195;
@@ -46,7 +46,7 @@ internal static class Flight
         var box = new BoundingBox(Latitude - 50 / KmPerDegree, Latitude + 50 / KmPerDegree,
             longitude - 50 / kmPerLongitude, longitude + 50 / kmPerLongitude);
         var hour = Fixture.Start.AddHours(5 + (15 + index / 2) / 60);
-        return new(layout.Grid.RangeFor(box), hour);
+        return new(GlobalGrid.RangeFor(box), hour);
     }
 
     // Read a strip once per parameter and hour. Only source comparison uses this oracle.
@@ -82,7 +82,6 @@ internal static class Flight
         Dictionary<short, Parameter> fields, Frame[] frames,
         Dictionary<(short, DateTime, int), float[]> expected, bool reuse)
     {
-        var scheme = layout.Scheme;
         var times = new List<double>();
         long bytes = 0;
         var fetched = 0;
@@ -103,7 +102,7 @@ internal static class Flight
         {
             var (area, hour) = frames[Math.Max(i, 0)];
             var start = Stopwatch.GetTimestamp();
-            var bounds = scheme.TileRange(area);
+            var bounds = TileScheme.TileRange(area);
             cmd.Parameters.Clear();
             foreach (var value in new object[] { layout.Coverage.Id, ids, hour, hour.AddHours(1),
                 bounds.Y0, bounds.Y1, bounds.X0, bounds.X1, previous.Y0, previous.Y1, previous.X0, previous.X1,
@@ -134,11 +133,11 @@ internal static class Flight
                     else
                     {
                         var payload = reader.GetFieldValue<byte[]>(6);
-                        var codec = new TileCodec(scheme, reader.GetInt16(4), payload);
+                        var codec = new TileCodec(reader.GetInt16(4), payload);
                         var values = new float[Pressures.Length][];
                         for (var k = 0; k < values.Length; k++)
                         {
-                            values[k] = new float[scheme.TileHeight * scheme.TileWidth];
+                            values[k] = new float[TileScheme.TileHeight * TileScheme.TileWidth];
                             codec.DecodeLevel(Array.IndexOf(fields[key.Parameter].Levels, Pressures[k]), values[k]);
                         }
 
@@ -160,7 +159,7 @@ internal static class Flight
                             output.Add(layer, cells);
                         }
 
-                        scheme.CopyLevelIntoArea(key.Y, key.X, chunk.Values[k], area, cells);
+                        TileScheme.CopyLevelIntoArea(key.Y, key.X, chunk.Values[k], area, cells);
                     }
                 }
             }

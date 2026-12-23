@@ -20,7 +20,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="../../docs/global-deterministic-10km.v1.json" LogicalName="global-deterministic-10km.v1.json" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
