@@ -160,7 +160,7 @@ internal static class InputPlanner
         foreach (var reference in cycles)
         {
             var files = selected.Where(f => f.ReferenceTime == reference).ToImmutableArray();
-            var expected = Definition.Expected(reference);
+            var expected = RunSchedule.Expected(RunSchedule.Version, reference);
             if (files.IsEmpty)
             {
                 if (!scope.Subset || scope.Day.HasValue)

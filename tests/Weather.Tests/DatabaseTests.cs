@@ -67,8 +67,8 @@ public sealed class PartitionTests : IAsyncLifetime
                 INSERT INTO dataset (code, name, provider, licence, source_uri, grid_id)
                 VALUES ('__test_other__','other','test','test','test',1) RETURNING id
             )
-            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at)
-            SELECT id, now(), 'loading', 1, 6, now() FROM other
+            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at, schedule_version)
+            SELECT id, now(), 'loading', 1, 6, now(), 1 FROM other
             """, conn, tx);
         var error = await Assert.ThrowsAsync<PostgresException>(() => cmd.ExecuteNonQueryAsync(ct));
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
@@ -419,8 +419,8 @@ public sealed class PartitionTests : IAsyncLifetime
     private async Task<int> InsertModelRunAsync(DateTime referenceTime, CancellationToken ct)
     {
         await using var cmd = _dataSource!.CreateCommand("""
-            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at)
-            VALUES (1, $1, 'loading', 1, 6, now())
+            INSERT INTO model_run (dataset_id, reference_time, status, coverage_id, max_lead_hours, started_at, schedule_version)
+            VALUES (1, $1, 'loading', 1, 6, now(), 1)
             RETURNING id
             """);
         cmd.Parameters.AddWithValue(referenceTime);

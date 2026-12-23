@@ -46,6 +46,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 continue;
             }
 
+            RunSchedule.RequireSupported(run.ScheduleVersion);
             // One consistent snapshot for the outcome, publication and all World bands of this field.
             await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
             var revision = plan.Revisions[f.Path];

@@ -61,11 +61,18 @@ dotnet run --no-build -c Release --project src/Weather.Ingest -- verify data/raw
 
 ### Schema and publication
 
-Deploy `InitialProduction` to a fresh database. The six pre-release migrations have been retired. There is no in-place upgrade. Keep prior databases separate. Both `ingest` and `verify` check the deployed migration history and required relations before input inspection. An incompatible or pending schema returns exit code 4. Neither command applies migrations. `audit-input` remains offline.
+Deploy both migrations to a fresh database. To upgrade an InitialProduction
+database, stop all writers, back up the database and apply VersionRunSchedule.
+It locks run and expectation tables, checks each valid time against its run and
+lead, and checks all 305 suffixes against a frozen version 1 fingerprint.
+Any mismatch aborts the transaction. Investigate the source history before retrying.
+Downgrade requires restoring the backup. Preserve the v1 generator and add a
+new version before changing the operational schedule. Unsupported versions
+and accidental changes to the v1 key set fail closed. The six pre-release migrations have been retired. There is no in-place upgrade. Keep prior databases separate. Both `ingest` and `verify` check the deployed migration history and required relations before input inspection. An incompatible or pending schema returns exit code 4. Neither command applies migrations. `audit-input` remains offline.
 
 Publication is atomic per field. Read `field_availability` by coverage, parameter and valid time for the current reference time, SHA-256, optional interval bounds and tile and level counts. Read `static_availability` by coverage and parameter for terrain. The first terrain run retains ownership. An explicit correction can replace that owner's revision. Newer reference times win forecast overlaps. A query can see fields from different cycles. Join availability to tiles in one statement or use a repeatable-read transaction across multiple statements.
 
-Each run records its full operational manifest in `expected_file`, including when started with a subset. The canonical filename identifies the parameter and lead within that run. `ingested_file` records processing outcomes, including backfills. Run completion does not imply that the run still owns every field.
+Each run records the schedule version used to regenerate all 305 expected keys, including when started with a subset. The canonical filename identifies the parameter and lead within that run. `ingested_file` records processing outcomes, including backfills. Run completion does not imply that the run still owns every field.
 
 ### Input contract
 
@@ -146,7 +153,7 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 ## How data is stored
 
 * **Lookup & bookkeeping tables (EF Core):** `dataset`, `grid`, `tile_scheme`, `coverage`, `parameter`, `model_run`,
-  `expected_file`, `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated manifest (batched with
+  `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated manifest (batched with
   `ON CONFLICT DO NOTHING`).
 * **Dynamic values (`tile`, binary COPY, partitioned by `valid_time`):** one row per `(coverage_id, parameter_id, valid_time, tile_y, tile_x)`,
   holding every level of a 32×32-cell tile, with `reference_time` stored as provenance. On overlap, **newer `reference_time` wins**
