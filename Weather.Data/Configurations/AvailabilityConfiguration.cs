@@ -32,7 +32,7 @@ public sealed class AvailabilityConfiguration :
             .HasForeignKey(x => new { x.DatasetId, x.ReferenceTime, x.CoverageId })
             .HasPrincipalKey(x => new { x.DatasetId, x.ReferenceTime, x.CoverageId })
             .OnDelete(DeleteBehavior.Restrict);
-        builder.HasOne<Parameter>().WithMany()
+        builder.HasOne(x => x.Parameter).WithMany()
             .HasForeignKey(x => new { x.DatasetId, x.ParameterId })
             .HasPrincipalKey(x => new { x.DatasetId, x.Id })
             .OnDelete(DeleteBehavior.Restrict);

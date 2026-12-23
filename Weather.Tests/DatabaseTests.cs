@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
+using Weather.Api;
 using Weather.Core;
 using Weather.Data;
 using Weather.Data.Migrations;
@@ -291,6 +292,39 @@ public sealed class PartitionTests
             """);
         var columns = (string[])(await cmd.ExecuteScalarAsync(ct))!;
         Assert.That(columns, Is.EqualTo<string[]>(["coverage_id", "parameter_id", "valid_time", "tile_y", "tile_x"]));
+    }
+
+    [Test]
+    public async Task FlightStoreRejectsStaleDigestAndTileWithDifferentOwner()
+    {
+        var ct = TestContext.CurrentContext.CancellationToken;
+        var owner = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var valid = owner.AddHours(6);
+        var writer = new TileStore(_dataSource!);
+        await writer.EnsureTilePartitionAsync(valid, ct);
+        var id = await InsertTestParameterAsync(TestStaticParamCode, ct);
+        var run = await InsertModelRunAsync(owner, ct);
+        using var slab = TestSlabs.Make(new CellRange(0, 31, 0, 31), new float[TileScheme.Cells]);
+        using var batch = TileBuilder.Build(slab);
+        await writer.WriteDynamicFileAsync(new TileFileWrite(run, "sample.nc", 16, 1, id, owner, TestDigest, valid), batch, ct);
+
+        var options = new DbContextOptionsBuilder<WeatherDbContext>();
+        WeatherDbContext.Configure(options, _dataSource!);
+        var factory = new PooledDbContextFactory<WeatherDbContext>(options.Options);
+        var reader = new FlightStore(factory);
+        var field = new Field(id, TestStaticParamCode, "m", owner, TestDigest, 1, 0, 0);
+        Task<FlightTile> ReadAsync(Field expected) =>
+            reader.LoadAsync(new PublishedHour(1, valid, [expected]), 0, 0, ct).AsTask();
+
+        await ReadAsync(field);
+        await Assert.ThrowsAsync<PublicationChangedException>(() => ReadAsync(field with { Digest = new string('B', 64) }));
+
+        // The tile and request now agree, but the publication still belongs to the earlier run.
+        await using var db = await factory.CreateDbContextAsync(ct);
+        var changed = await db.Tiles.Where(t => t.CoverageId == 1 && t.ParameterId == id && t.ValidTime == valid)
+            .ExecuteUpdateAsync(update => update.SetProperty(t => t.ReferenceTime, valid), ct);
+        Assert.That(changed, Is.EqualTo(1));
+        await Assert.ThrowsAsync<PublicationChangedException>(() => ReadAsync(field with { ReferenceTime = valid }));
     }
 
     [Test]

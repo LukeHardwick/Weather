@@ -19,6 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Weather.Core\Weather.Core.csproj" />
     <ProjectReference Include="..\Weather.Data\Weather.Data.csproj" />
+    <ProjectReference Include="..\Weather.Api\Weather.Api.csproj" />
     <ProjectReference Include="..\Weather.Ingest\Weather.Ingest.csproj" />
   </ItemGroup>
 

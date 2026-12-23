@@ -10,6 +10,7 @@ public abstract class PublishedField
     public required string SourceSha256 { get; set; }
     public short LevelCount { get; set; }
     public int TileCount { get; set; }
+    public Parameter Parameter { get; set; } = null!;
 }
 
 public sealed class FieldAvailability : PublishedField
