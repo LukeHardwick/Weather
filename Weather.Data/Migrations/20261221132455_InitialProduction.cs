@@ -404,52 +404,11 @@ namespace Weather.Data.Migrations
                 name: "ix_tile_scheme_grid_id",
                 table: "tile_scheme",
                 column: "grid_id");
-
-            // EF excludes the partitioned parent. Keep these codec checks aligned with static_tile.
-            migrationBuilder.Sql("""
-                ALTER TABLE static_tile ALTER COLUMN data SET COMPRESSION lz4;
-
-                CREATE TABLE tile (
-                    valid_time timestamptz NOT NULL,
-                    reference_time timestamptz NOT NULL,
-                    coverage_id smallint NOT NULL,
-                    parameter_id smallint NOT NULL,
-                    tile_y smallint NOT NULL,
-                    tile_x smallint NOT NULL,
-                    level_count smallint NOT NULL,
-                    data bytea COMPRESSION lz4 NOT NULL,
-                    PRIMARY KEY (coverage_id, parameter_id, valid_time, tile_y, tile_x),
-                    CONSTRAINT ck_tile CHECK (
-                        valid_time >= reference_time AND tile_x >= 0 AND tile_y >= 0 AND level_count > 0
-                        AND octet_length(data) IN (2056 * level_count, 4096 * level_count))
-                ) PARTITION BY RANGE (valid_time);
-
-                CREATE FUNCTION ensure_tile_partition(t timestamptz) RETURNS void LANGUAGE plpgsql AS $$
-                DECLARE
-                    d date := (t AT TIME ZONE 'UTC')::date;
-                    child text := format('tile_%s', to_char(d, 'YYYYMMDD'));
-                BEGIN
-                    IF EXISTS (SELECT FROM pg_inherits WHERE inhparent = 'tile'::regclass
-                               AND inhrelid = to_regclass(child)) THEN
-                        RETURN;
-                    END IF;
-                    -- Serialize parent DDL across coverages, then recheck in the new snapshot.
-                    PERFORM pg_advisory_xact_lock(2, hashtext('tile_partition'));
-                    IF NOT EXISTS (SELECT FROM pg_inherits WHERE inhparent = 'tile'::regclass
-                                   AND inhrelid = to_regclass(child)) THEN
-                        EXECUTE format('CREATE TABLE %I PARTITION OF tile FOR VALUES FROM (%L) TO (%L)',
-                            child, d::timestamp AT TIME ZONE 'UTC', (d + 1)::timestamp AT TIME ZONE 'UTC');
-                        EXECUTE format('ALTER TABLE %I ALTER COLUMN data SET COMPRESSION lz4', child);
-                    END IF;
-                END $$;
-                """);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.Sql("DROP FUNCTION ensure_tile_partition(timestamptz); DROP TABLE tile;");
-
             migrationBuilder.DropTable(
                 name: "expected_file");
 

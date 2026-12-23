@@ -6,7 +6,7 @@ Each row covers one parameter and all its vertical levels for a 32×32 patch of 
 
 ## The tables
 
-The `InitialProduction` migration creates both tile tables. A field transaction updates the tiles, the matching `field_availability` or `static_availability` record and the file outcome together. Read the owner and tiles in one statement or one repeatable-read snapshot. See [publication and recovery](architecture.md#what-readers-can-trust).
+EF generates `static_tile` in `InitialProduction`. The handwritten `AddTilePartitioning` migration creates the partitioned `tile` table and sets LZ4 compression on both tables. A field transaction updates the tiles, the matching `field_availability` or `static_availability` record and the file outcome together. Read the owner and tiles in one statement or one repeatable-read snapshot. See [publication and recovery](architecture.md#what-readers-can-trust).
 
 ```text
 tile (partitioned by UTC day of valid_time)

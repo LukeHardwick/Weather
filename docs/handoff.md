@@ -6,7 +6,7 @@
 
 Check `git status --short --untracked-files=all` before editing. Preserve local work and the four ignored NetCDF deliveries. Keep local tool state in `.local/` and `Library/` out of Git. The Phase 4.5 implementation uses six projects in `Weather.slnx` and one Development CLI profile. Both read harnesses, the separate benchmark schema and migrations, comparison implementations and junior SQL are retired. See the [historical reports](archive/README.md).
 
-Keep manual local file delivery, the Core/Data/Ingest boundaries, one writer and banded World reads. The CLI uses Generic Host configuration. Use EF Core migrations and reserve custom SQL for PostgreSQL features such as partitioning, LZ4 and partition creation. Deploy the single `InitialProduction` migration separately to an empty database. Use fresh disposable databases for development and testing. Never reset an existing database. Keep measurements in this directory.
+Keep manual local file delivery, the Core/Data/Ingest boundaries, one writer and banded World reads. The CLI uses Generic Host configuration. Use EF Core migrations and reserve custom SQL for PostgreSQL features such as partitioning, LZ4 and partition creation. Deploy the generated `InitialProduction` and handwritten `AddTilePartitioning` migrations before ingestion. Existing combined installations also need `database update` to record the split. Use fresh disposable databases for development and testing. Never reset an existing database. Keep measurements in this directory.
 
 ## Four-drop inventory
 
