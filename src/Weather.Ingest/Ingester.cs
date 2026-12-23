@@ -21,7 +21,7 @@ internal sealed partial class Ingester(
     internal List<IngestSummary> Summaries { get; } = [];
     private readonly IngestOptions _options = options.Value;
 
-    internal async Task<List<IngestSummary>> RunAsync(InputPlan plan, InputScope scope, CancellationToken ct)
+    internal async Task RunAsync(InputPlan plan, InputScope scope, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, _options.Coverage, ct);
@@ -54,8 +54,6 @@ internal sealed partial class Ingester(
         {
             await MaintainPartitionsAsync(ct);
         }
-
-        return Summaries;
     }
 
     private static async Task ReconcileInterruptedRunsAsync(WeatherDbContext db, CoverageLayout layout, CancellationToken ct)
@@ -111,13 +109,14 @@ internal sealed partial class Ingester(
 
     private async Task MaintainPartitionsAsync(CancellationToken ct)
     {
-        foreach (var partition in Summaries.SelectMany(s => s.Partitions.Keys).Distinct().Order(StringComparer.Ordinal))
+        foreach (var day in Summaries.SelectMany(s => s.Partitions).Distinct().Order())
         {
-            var owner = Summaries.Last(s => s.Partitions.ContainsKey(partition));
+            var owner = Summaries.Last(s => s.Partitions.Contains(day));
+            var partition = TileStore.PartitionNameFor(day);
             var sw = Stopwatch.StartNew();
             try
             {
-                await store.FreezePartitionAsync(partition, ct);
+                await store.FreezePartitionAsync(day, ct);
                 LogPartitionFrozen(partition, sw.ElapsedMilliseconds);
             }
             catch (Npgsql.NpgsqlException) when (!ct.IsCancellationRequested)
@@ -236,7 +235,7 @@ internal sealed partial class Ingester(
             .Where(f => !f.Definition.IsStatic)
             .Select(f => f.File.ValidTime.Date)
             .Distinct()
-            .OrderBy(d => d);
+            .Order();
         foreach (var day in validDays)
         {
             await store.EnsureTilePartitionAsync(day, ct);
@@ -266,12 +265,7 @@ internal sealed partial class Ingester(
             try
             {
                 var m = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, dbTime, token, ct);
-                if (m.Result.Written && !item.Definition.IsStatic)
-                {
-                    summary.Partitions.TryAdd(TileStore.PartitionNameFor(file.ValidTime), 0);
-                }
-
-                var fileDone = summary.Record(m);
+                var fileDone = summary.Record(m, item.Definition.IsStatic ? null : DateOnly.FromDateTime(file.ValidTime));
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Result.Tiles);
             }
             catch (UncertainCommitException)

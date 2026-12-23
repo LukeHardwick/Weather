@@ -73,11 +73,7 @@ public sealed class FieldSlab : IDisposable
     {
         var buffer = _buffer;
         ObjectDisposedException.ThrowIf(buffer is null, this);
-        if ((uint)level >= (uint)LevelCount)
-        {
-            throw new ArgumentOutOfRangeException(nameof(level));
-        }
-
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)level, (uint)LevelCount);
         return buffer;
     }
 }
@@ -91,12 +87,6 @@ public static class NetCdfFieldReader
         "time", "time_bnds", "forecast_period", "forecast_period_bnds", "forecast_reference_time",
         "latitude_longitude", "flag"
     ];
-
-    public static FieldInfo ReadInfo(string path)
-    {
-        using var file = Open(path);
-        return file.Info;
-    }
 
     internal static FieldInfo ReadInfo(NativeFile file)
     {
@@ -234,20 +224,10 @@ public sealed class NetCdfFile : IDisposable
 
     public void Dispose()
     {
-        try
+        using (_mmf)
+        using (_accessor)
         {
             _file.Dispose();
-        }
-        finally
-        {
-            try
-            {
-                _accessor.Dispose();
-            }
-            finally
-            {
-                _mmf.Dispose();
-            }
         }
     }
 }

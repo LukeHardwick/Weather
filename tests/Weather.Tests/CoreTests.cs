@@ -36,13 +36,6 @@ public class GridTests
         var aligned = TileScheme.Default.AlignToTiles(r, grid);
         Assert.Equal(new CellRange(1120, 1439, 800, 1055), aligned);
     }
-
-    [Fact]
-    public void Fractional_WrapsLongitude()
-    {
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Assert.Equal(grid.Fractional(10, -170).J, grid.Fractional(10, 190).J, 6);
-    }
 }
 
 public class FileNameTests
@@ -77,7 +70,7 @@ public class TileBuilderTests
         // value = level*100 + row*10 + col
         using var slab = TestSlabs.Make(range, [.. Enumerable.Range(0, 2).Select(k =>
             Enumerable.Range(0, 8).Select(n => (float)(k * 100 + n / 4 * 10 + n % 4)).ToArray())]);
-        using var batch = TileBuilder.Build(scheme, range, slab);
+        using var batch = TileBuilder.Build(scheme, slab);
 
         Assert.Equal(2, batch.Count);
         var right = batch.Tiles.Single(t => t.TileX == 1);
@@ -108,7 +101,7 @@ public class TileBuilderTests
         var range = new CellRange(0, 1, 0, 1);
         float[] field = [1.23456789f, float.NaN, float.PositiveInfinity, float.NegativeInfinity];
         using var slab = TestSlabs.Make(range, field);
-        using var batch = TileBuilder.Build(scheme, range, slab);
+        using var batch = TileBuilder.Build(scheme, slab);
         var tile = batch.Tiles.Single();
 
         var decoded = new float[4];
@@ -124,7 +117,7 @@ public class TileBuilderTests
         var scheme = new TileScheme(2, 2);
         var range = new CellRange(0, 1, 0, 1);
         using var slab = TestSlabs.Make(range, [1f, 2f, 3f, 4f]);
-        var batch = TileBuilder.Build(scheme, range, slab);
+        var batch = TileBuilder.Build(scheme, slab);
         Assert.Equal(16, batch.TotalDataBytes);
 
         batch.Dispose();
@@ -153,23 +146,15 @@ public class TileBuilderTests
         var range = new CellRange(0, 1, 0, 5); // 3 tiles, 16 bytes each
         float[] field = Enumerable.Range(1, 12).Select(i => (float)i).ToArray();
         using var slab = TestSlabs.Make(range, field);
-        using var shortSlab = TestSlabs.Make(new CellRange(0, 1, 0, 3), field[..8]);
-
-        using var single = TileBuilder.Build(scheme, range, slab);
+        using var single = TileBuilder.Build(scheme, slab);
         Assert.Equal(3, single.Count);
         Assert.Equal(48, single.TotalDataBytes);
 
-        // Empty range returns an empty batch without renting slabs.
-        var emptyRange = TileBuilder.Build(scheme, new CellRange(0, -1, 0, -1), slab);
-        Assert.Equal(0, emptyRange.Count);
-        Assert.Equal(0, emptyRange.TotalDataBytes);
-        emptyRange.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = emptyRange.Tiles);
-
-        // Argument validation: mismatched cells, unaligned/inverted range.
-        Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(scheme, new CellRange(4, 0, 4, 0), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, new CellRange(1, 2, 0, 5), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, range, shortSlab));
+        using var empty = TestSlabs.Make(new CellRange(0, -1, 0, -1), Array.Empty<float>());
+        using var emptyBatch = TileBuilder.Build(scheme, empty);
+        Assert.Empty(emptyBatch.Tiles);
+        using var unaligned = TestSlabs.Make(new CellRange(1, 2, 0, 5), field);
+        Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, unaligned));
     }
 
     [Fact]

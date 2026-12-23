@@ -90,9 +90,9 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
         var worker = host.Services.GetRequiredService<Ingester>();
         try
         {
-            var summaries = await worker.RunAsync(plan, scope, ct);
+            await worker.RunAsync(plan, scope, ct);
             ct.ThrowIfCancellationRequested();
-            return ExitCode.DetermineExitCode(summaries, scope.Subset);
+            return ExitCode.DetermineExitCode(worker.Summaries, scope.Subset);
         }
         finally
         {
