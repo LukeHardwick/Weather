@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Weather.Core;
 using Weather.Data;
 
@@ -11,17 +10,15 @@ internal sealed record PendingFile(MetOfficeFileName File, SourceRevision Revisi
 
 internal sealed class FileProcessor(TileStore store)
 {
-    internal async Task<FileMetric> ProcessFileAsync(
+    internal async Task<TileWriteResult> ProcessFileAsync(
         PendingFile item, ModelRun run, CoverageLayout layout, short parameterId,
-        SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
+        SemaphoreSlim dbWriters, CancellationToken ct)
     {
         var (file, revision) = item;
         var field = item.Definition;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
             layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds);
         var bands = layout.Scheme.SplitBands(layout.Range, field.LevelCount);
-        var read = new Stopwatch();
-        var encode = new Stopwatch();
         revision.Stamp.Check(file.Path);
 
         // Predecode small forecasts before taking a writer slot. Check terrain ownership before decoding.
@@ -29,15 +26,10 @@ internal sealed class FileProcessor(TileStore store)
         await dbWriters.WaitAsync(ct);
         try
         {
-            dbTime.Start();
             revision.Stamp.Check(file.Path);
-            var result = field.IsStatic
+            return field.IsStatic
                 ? await store.WriteStaticFileAsync(target, StreamBandsAsync, ct)
                 : await store.WriteDynamicFileAsync(target, StreamBandsAsync, ct);
-            dbTime.Stop();
-            var decodeMs = read.ElapsedMilliseconds + encode.ElapsedMilliseconds;
-            var dbMs = dbTime.ElapsedMilliseconds - (prepared is null ? decodeMs : 0);
-            return new FileMetric((int)read.ElapsedMilliseconds, (int)encode.ElapsedMilliseconds, (int)Math.Max(0, dbMs), result);
         }
         finally
         {
@@ -46,18 +38,8 @@ internal sealed class FileProcessor(TileStore store)
 
         TileBatch Prepare()
         {
-            read.Start();
             using var slab = NetCdfFieldReader.ReadSlab(file.Path, layout.Range);
-            read.Stop();
-            return EncodeBand(slab);
-        }
-
-        TileBatch EncodeBand(FieldSlab slab)
-        {
-            encode.Start();
-            var batch = TileBuilder.Build(layout.Scheme, slab.Range, slab);
-            encode.Stop();
-            return batch;
+            return TileBuilder.Build(layout.Scheme, slab.Range, slab);
         }
 
         async Task StreamBandsAsync(WriteBatchAsync writeBatch, CancellationToken token)
@@ -73,11 +55,9 @@ internal sealed class FileProcessor(TileStore store)
             foreach (var band in bands)
             {
                 token.ThrowIfCancellationRequested();
-                read.Start();
                 using var slab = nc.ReadSlab(band);
-                read.Stop();
                 // Return both buffers after COPY so the continuation can reuse them for its next band.
-                using var batch = EncodeBand(slab);
+                using var batch = TileBuilder.Build(layout.Scheme, slab.Range, slab);
                 await writeBatch(batch, token);
             }
 

@@ -23,14 +23,9 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
     public int Tiles { get; private set; }
     public int FallbackTiles { get; private set; }
     public int PackedTiles => Tiles - FallbackTiles;
-    public long ReadMsTotal { get; private set; }
-    public long EncodeMsTotal { get; private set; }
-    public long DbMsTotal { get; private set; }
     public double WallSeconds { get; set; }
     public long FreezeMs { get; set; }
     public List<string> MaintenanceFailures { get; } = [];
-    public DateTime? LatestValidTime { get; set; }
-    public DateTime? LatestReferenceTime { get; set; }
     public string Status { get; set; } = "unknown";
     public string? Error { get; set; }
 
@@ -38,11 +33,10 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
 
     private readonly Lock _gate = new();
 
-    public int Record(FileMetric metric)
+    public int Record(TileWriteResult result)
     {
         lock (_gate)
         {
-            var result = metric.Result;
             if (result.Written)
             {
                 WrittenFiles++;
@@ -52,9 +46,6 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
                 SupersededFiles++;
             }
 
-            ReadMsTotal += metric.ReadMs;
-            EncodeMsTotal += metric.EncodeMs;
-            DbMsTotal += metric.DbMs;
             TileBytes += result.Bytes;
             Tiles += result.Tiles;
             FallbackTiles += result.FallbackTiles;
@@ -72,8 +63,6 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
         }
     }
 }
-
-internal readonly record struct FileMetric(int ReadMs, int EncodeMs, int DbMs, TileWriteResult Result);
 
 internal readonly record struct WorkerBudget(int Decoders, int Writers)
 {

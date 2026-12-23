@@ -207,12 +207,6 @@ internal sealed partial class Ingester(
         {
             await ReconcileAsync(db, run, cleanup.Token);
             summary.Status = run.Status;
-            var latest = await db.FieldAvailability.Where(f => f.CoverageId == run.CoverageId)
-                .GroupBy(f => f.CoverageId)
-                .Select(g => new { Valid = g.Max(f => f.ValidTime), Reference = g.Max(f => f.ReferenceTime) })
-                .SingleOrDefaultAsync(cleanup.Token);
-            summary.LatestValidTime = latest?.Valid;
-            summary.LatestReferenceTime = latest?.Reference;
         }
         catch (OperationCanceledException) when (cleanup.IsCancellationRequested)
         {
@@ -243,24 +237,22 @@ internal sealed partial class Ingester(
         await Parallel.ForEachAsync(largestFirst, options, async (item, token) =>
         {
             var file = item.File;
-            var dbTime = new Stopwatch();
             try
             {
-                var m = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, dbTime, token);
-                if (m.Result.Written && !item.Definition.IsStatic)
+                var result = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, token);
+                if (result.Written && !item.Definition.IsStatic)
                 {
                     summary.Partitions.TryAdd(TileStore.PartitionNameFor(file.ValidTime), 0);
                 }
 
-                var fileDone = summary.Record(m);
-                LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Result.Tiles);
+                var fileDone = summary.Record(result);
+                LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, result.Tiles);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                dbTime.Stop();
                 token.ThrowIfCancellationRequested();
                 summary.Fail(ex is Npgsql.NpgsqlException or TimeoutException);
-                LogFileFailed(ex.GetType().Name, file.ParameterCode, file.LeadMinutes, dbTime.ElapsedMilliseconds);
+                LogFileFailed(ex.GetType().Name, file.ParameterCode, file.LeadMinutes);
                 await RecordFailureAsync(run.Id, file, item.Revision.Stamp.Length, ex.GetType().Name);
             }
         });
@@ -345,11 +337,11 @@ internal sealed partial class Ingester(
     [LoggerMessage(Level = LogLevel.Information, Message = "{Files} files to load ({AlreadyLoaded} files already loaded earlier)")]
     private partial void LogFilesPlanned(int files, int alreadyLoaded);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "[{Done}/{Total}] {Parameter} T+{LeadMinutes}m: read {ReadMs} ms, encode {EncodeMs} ms, db {DbMs} ms, {Tiles} tiles")]
-    private partial void LogFileDone(int done, int total, string parameter, int leadMinutes, int readMs, int encodeMs, int dbMs, int tiles);
+    [LoggerMessage(Level = LogLevel.Debug, Message = "[{Done}/{Total}] {Parameter} T+{LeadMinutes}m: {Tiles} tiles")]
+    private partial void LogFileDone(int done, int total, string parameter, int leadMinutes, int tiles);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "{Reason} failed {Parameter} T+{LeadMinutes}m (db {DbMs} ms)")]
-    private partial void LogFileFailed(string reason, string parameter, int leadMinutes, long dbMs);
+    [LoggerMessage(Level = LogLevel.Error, Message = "{Reason} failed {Parameter} T+{LeadMinutes}m")]
+    private partial void LogFileFailed(string reason, string parameter, int leadMinutes);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not record a failed file in ingested_file")]
     private partial void LogFailureNotRecorded();
