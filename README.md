@@ -122,6 +122,21 @@ On a fresh database, EF may log a failed lookup of `__EFMigrationsHistory` befor
 SELECT name FROM coverage ORDER BY name;
 ```
 
+### Download the four forecast runs
+
+From the repository root in Git Bash or Bash, set `https_proxy` if your network requires it. Use the same terminal for the download.
+
+```bash
+# export https_proxy="http://proxy.company.com:8080"
+for hour in 00 06 12 18; do
+  bash scripts/download-run.sh "20261202T${hour}00Z" 6 8 || break
+done
+```
+
+The arguments select leads through six hours and up to eight parallel downloads per run. The script reports each AWS listing page, then shows the percentage of selected files processed, including skipped and failed files. The loop stops on an incomplete run. Rerun it to retry missing files. Existing non-empty files are skipped without checking their contents.
+
+### Ingest and verify
+
 Once you have a complete 00Z delivery under `data/raw/20261202T0000Z`, run the following in PowerShell. Raw NetCDF files are excluded from Git.
 
 ```powershell
