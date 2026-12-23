@@ -69,9 +69,8 @@ public static class NetCdfContract
             return true;
         }
 
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Axis("latitude", "degrees_north", grid.LatitudeCount, grid.Lat);
-        Axis("longitude", "degrees_east", grid.LongitudeCount, grid.Lon);
+        Axis("latitude", "degrees_north", GlobalGrid.LatitudeCount, GlobalGrid.Lat);
+        Axis("longitude", "degrees_east", GlobalGrid.LongitudeCount, GlobalGrid.Lon);
         float? scalarHeight = null;
         var pressure = info.LevelType == LevelType.Pressure;
         Require(file.LinkExists("pressure") == pressure, "pressure coordinate");
@@ -149,8 +148,8 @@ public static class NetCdfContract
     {
         Require(!string.IsNullOrWhiteSpace(info.VariableName) && !string.IsNullOrWhiteSpace(info.Units) &&
             !string.IsNullOrWhiteSpace(info.StandardName ?? info.LongName), "descriptive metadata");
-        Require(info.Ny == GlobalGrid.MetOfficeGlobal10km.LatitudeCount &&
-            info.Nx == GlobalGrid.MetOfficeGlobal10km.LongitudeCount, "grid dimensions");
+        Require(info.Ny == GlobalGrid.LatitudeCount &&
+            info.Nx == GlobalGrid.LongitudeCount, "grid dimensions");
         Require((info.LevelType == LevelType.SingleLevel) == (info.Levels.Length == 0), "level count");
         for (var i = 0; i < info.Levels.Length; i++)
         {

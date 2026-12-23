@@ -10,35 +10,26 @@ namespace Weather.Core;
 /// </summary>
 public readonly ref struct TileCodec
 {
-    internal const int Cells = 1024;
+    internal const int Cells = TileScheme.Cells;
     public const int BlockBytes = 8 + 2 * Cells;
     private readonly ReadOnlySpan<byte> _data;
-    private readonly int _cells;
     private readonly int _stride;
 
-    public TileCodec(TileScheme scheme, int levels, ReadOnlySpan<byte> data)
+    public TileCodec(int levels, ReadOnlySpan<byte> data)
     {
         EnsureLittleEndian();
-        if (!IsValidLength(scheme, levels, data.Length))
+        if (!IsValidLength(levels, data.Length))
         {
-            throw new InvalidDataException($"Invalid tile shape {scheme}, {levels} levels, {data.Length} bytes.");
+            throw new InvalidDataException($"Invalid 32×32 tile shape, {levels} levels, {data.Length} bytes.");
         }
 
         _data = data;
-        _cells = scheme.TileWidth * scheme.TileHeight;
         _stride = data.Length / levels;
     }
 
-    public static bool IsValidLength(TileScheme scheme, int levels, int bytes)
+    public static bool IsValidLength(int levels, int bytes)
     {
-        if (scheme.TileWidth <= 0 || scheme.TileHeight <= 0 || levels <= 0 || bytes <= 0 || bytes % levels != 0)
-        {
-            return false;
-        }
-
-        var stride = bytes / levels;
-        return (scheme == TileScheme.Default && stride == BlockBytes)
-            || (stride % sizeof(float) == 0 && stride / sizeof(float) == (long)scheme.TileWidth * scheme.TileHeight);
+        return levels > 0 && bytes % levels == 0 && bytes / levels is BlockBytes or (Cells * sizeof(float));
     }
 
     internal static void EnsureLittleEndian()
@@ -54,9 +45,9 @@ public readonly ref struct TileCodec
     /// <summary>Reads the row-major cell index within one zero-based level.</summary>
     public float ReadCell(int level, int index)
     {
-        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)_cells);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual((uint)index, (uint)Cells);
         var block = Level(level);
-        if (_stride == _cells * sizeof(float))
+        if (_stride == Cells * sizeof(float))
         {
             return MemoryMarshal.Cast<byte, float>(block)[index];
         }
@@ -69,8 +60,8 @@ public readonly ref struct TileCodec
     public void DecodeLevel(int level, scoped Span<float> destination)
     {
         var block = Level(level);
-        var output = destination[.._cells];
-        if (_stride == _cells * sizeof(float))
+        var output = destination[..Cells];
+        if (_stride == Cells * sizeof(float))
         {
             MemoryMarshal.Cast<byte, float>(block).CopyTo(output);
             return;
@@ -88,7 +79,7 @@ public readonly ref struct TileCodec
     {
         for (var k = 0; k < slab.LevelCount; k++)
         {
-            CopyLevel(slab.LevelSpan(k), row, col, width, TileScheme.Default, scratch);
+            CopyLevel(slab.LevelSpan(k), row, col, width, scratch);
             if (!Encode(scratch, data.Slice(k * BlockBytes, BlockBytes)))
             {
                 return false;
@@ -98,20 +89,20 @@ public readonly ref struct TileCodec
         return true;
     }
 
-    private static void CopyLevel(ReadOnlySpan<float> source, int row, int col, int width, TileScheme scheme, Span<float> output)
+    private static void CopyLevel(ReadOnlySpan<float> source, int row, int col, int width, Span<float> output)
     {
-        for (var y = 0; y < scheme.TileHeight; y++)
+        for (var y = 0; y < TileScheme.TileHeight; y++)
         {
-            source.Slice((row + y) * width + col, scheme.TileWidth).CopyTo(output[(y * scheme.TileWidth)..]);
+            source.Slice((row + y) * width + col, TileScheme.TileWidth).CopyTo(output[(y * TileScheme.TileWidth)..]);
         }
     }
 
-    internal static void WriteRaw(FieldSlab slab, int row, int col, int width, TileScheme scheme, Span<byte> data)
+    internal static void WriteRaw(FieldSlab slab, int row, int col, int width, Span<byte> data)
     {
         var values = MemoryMarshal.Cast<byte, float>(data);
         for (var k = 0; k < slab.LevelCount; k++)
         {
-            CopyLevel(slab.LevelSpan(k), row, col, width, scheme, values[(k * scheme.TileWidth * scheme.TileHeight)..]);
+            CopyLevel(slab.LevelSpan(k), row, col, width, values[(k * TileScheme.TileWidth * TileScheme.TileHeight)..]);
         }
 
         foreach (ref var value in values)

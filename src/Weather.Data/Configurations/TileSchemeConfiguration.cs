@@ -15,13 +15,12 @@ public sealed class TileSchemeConfiguration : IEntityTypeConfiguration<TileSchem
             .HasForeignKey(x => x.GridId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        var ts = TileScheme.Default;
         builder.HasData(new TileSchemeEntity
         {
             Id = 1,
             GridId = 1,
-            TileWidth = ts.TileWidth,
-            TileHeight = ts.TileHeight
+            TileWidth = TileScheme.TileWidth,
+            TileHeight = TileScheme.TileHeight
         });
     }
 }

@@ -13,7 +13,7 @@ internal sealed class FileProcessor(TileStore store)
         var (file, field, revision, info, correct) = item;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
             layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds, correct);
-        var bands = layout.Scheme.SplitBands(layout.Range, info.LevelCount);
+        var bands = TileScheme.SplitBands(layout.Range, info.LevelCount);
         var read = new Stopwatch();
         var encode = new Stopwatch();
         revision.Stamp.Check(file.Path);
@@ -50,7 +50,7 @@ internal sealed class FileProcessor(TileStore store)
         TileBatch EncodeBand(FieldSlab slab)
         {
             encode.Start();
-            var batch = TileBuilder.Build(layout.Scheme, slab);
+            var batch = TileBuilder.Build(slab);
             encode.Stop();
             return batch;
         }

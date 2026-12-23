@@ -4,7 +4,6 @@ namespace Weather.Tests;
 
 public sealed class TileCodecTests
 {
-    private static readonly TileScheme Scheme = TileScheme.Default;
     private static readonly CellRange Range = new(0, 31, 0, 31);
 
     [Fact]
@@ -20,7 +19,7 @@ public sealed class TileCodecTests
         tiny[2] = -float.Epsilon;
         float[][] source = [codes, tiny, Enumerable.Repeat(-3.5f, 1024).ToArray(), new float[1024]];
         using var slab = TestSlabs.Make(Range, source);
-        using var batch = TileBuilder.Build(Scheme, slab);
+        using var batch = TileBuilder.Build(slab);
         var data = Assert.Single(batch.Tiles).Data.Span;
         Assert.Equal(4 * 2056, data.Length);
         Assert.Equal(0, BitConverter.ToInt32(data));
@@ -51,7 +50,7 @@ public sealed class TileCodecTests
         }
 
         using var slab = TestSlabs.Make(Range, first, last);
-        using var batch = TileBuilder.Build(Scheme, slab);
+        using var batch = TileBuilder.Build(slab);
         var data = Assert.Single(batch.Tiles).Data.Span;
         Assert.Equal(8192, data.Length);
         Assert.Equal(0, BitConverter.ToInt32(data[4..]));
@@ -60,7 +59,7 @@ public sealed class TileCodecTests
 
     private static void CheckValues(ReadOnlySpan<byte> data, float[][] source)
     {
-        var codec = new TileCodec(Scheme, source.Length, data);
+        var codec = new TileCodec(source.Length, data);
         var decoded = new float[1024];
         for (var k = 0; k < source.Length; k++)
         {
@@ -83,19 +82,15 @@ public sealed class TileCodecTests
     }
 
     [Fact]
-    public void SmallSchemesStayRawAndInvalidShapesAreRejected()
+    public void InvalidShapesAreRejected()
     {
         var bytes = new byte[4096];
-        var small = new TileScheme(2, 2);
-        Assert.Equal(0f, new TileCodec(small, 1, bytes.AsSpan(0, 16)).ReadCell(0, 0));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(new TileScheme(16, 64), 1, new byte[2056]));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(new TileScheme(-32, -32), 1, bytes));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(Scheme, 0, bytes));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(Scheme, 2, new byte[4113]));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(Scheme, 2, new byte[4111]));
-        Assert.Throws<InvalidDataException>(() => new TileCodec(Scheme, 1, new byte[4095]));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TileCodec(Scheme, 1, bytes).ReadCell(0, 1024));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TileCodec(Scheme, 1, bytes).DecodeLevel(1, new float[1024]));
+        Assert.Throws<InvalidDataException>(() => new TileCodec(0, bytes));
+        Assert.Throws<InvalidDataException>(() => new TileCodec(2, new byte[4113]));
+        Assert.Throws<InvalidDataException>(() => new TileCodec(2, new byte[4111]));
+        Assert.Throws<InvalidDataException>(() => new TileCodec(1, new byte[4095]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TileCodec(1, bytes).ReadCell(0, 1024));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TileCodec(1, bytes).DecodeLevel(1, new float[1024]));
     }
 
     [Fact]
@@ -105,9 +100,8 @@ public sealed class TileCodecTests
         var values = new float[2048];
         values[32] = float.NaN;
         using var slab = TestSlabs.Make(range, values);
-        using var batch = TileBuilder.Build(Scheme, slab);
+        using var batch = TileBuilder.Build(slab);
         Assert.Equal(2056 + 4096, batch.TotalDataBytes);
-        Assert.Equal(1, batch.FallbackCount);
         Assert.Equal(2056, batch.Tiles[0].Data.Length);
         Assert.Equal(4096, batch.Tiles[1].Data.Length);
         batch.Dispose();

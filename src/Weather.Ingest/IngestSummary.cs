@@ -95,14 +95,14 @@ internal readonly record struct WorkerBudget(int Decoders, int Writers)
 {
     public static WorkerBudget For(CoverageLayout layout, int levels, int requested, int writerLimit)
     {
-        return ForBand(layout.Scheme.SplitBands(layout.Range, levels)[0], levels, requested, writerLimit);
+        return ForBand(TileScheme.SplitBands(layout.Range, levels)[0], levels, requested, writerLimit);
     }
 
     internal static WorkerBudget ForBand(CellRange band, int levels, int requested, int writerLimit)
     {
         // Budget live pixel buffers, including ArrayPool rounding and an all-raw fallback.
         var bytes = (long)band.Rows * band.Cols * levels * sizeof(float);
-        var packed = bytes / 4096 * TileCodec.BlockBytes;
+        var packed = bytes / (TileScheme.Cells * sizeof(float)) * TileCodec.BlockBytes;
         var workers = Math.Max(1, (int)((512L << 20) / (3 * bytes + 2 * packed)));
         var decoders = Math.Min(workers, requested);
         return new(decoders, Math.Min(decoders, writerLimit));

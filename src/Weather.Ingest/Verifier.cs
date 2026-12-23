@@ -118,12 +118,11 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         Parameter param, PublishedField published, CancellationToken ct)
     {
         var name = Path.GetFileName(file.Path);
-        var scheme = layout.Scheme;
         var superseded = published is FieldAvailability && published.ReferenceTime > file.ReferenceTime;
         using var nc = superseded ? null : NetCdfFieldReader.Open(file.Path);
         var comparison = new Comparison();
 
-        foreach (var band in scheme.SplitBands(layout.Range, published.LevelCount))
+        foreach (var band in TileScheme.SplitBands(layout.Range, published.LevelCount))
         {
             var tiles = await LoadBandAsync(db, layout, published, band, ct);
             if (!ValidateTiles(name, layout, band, published, tiles))
@@ -135,7 +134,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
             if (nc is not null)
             {
                 using var original = nc.ReadSlab(band);
-                CompareValues(scheme, original, tiles, comparison);
+                CompareValues(original, tiles, comparison);
             }
         }
 
@@ -158,7 +157,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     private static Task<List<StoredTile>> LoadBandAsync(WeatherDbContext db, CoverageLayout layout,
         PublishedField published, CellRange band, CancellationToken ct)
     {
-        var (ty0, ty1, tx0, tx1) = layout.Scheme.TileRange(band);
+        var (ty0, ty1, tx0, tx1) = TileScheme.TileRange(band);
         var coverageId = published.CoverageId;
         var parameterId = published.ParameterId;
         return published is FieldAvailability forecast
@@ -177,8 +176,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
     private bool ValidateTiles(string name, CoverageLayout layout, CellRange band,
         PublishedField published, List<StoredTile> tiles)
     {
-        var scheme = layout.Scheme;
-        var expectedBandTiles = band.Rows / scheme.TileHeight * (band.Cols / scheme.TileWidth);
+        var expectedBandTiles = band.Rows / TileScheme.TileHeight * (band.Cols / TileScheme.TileWidth);
         if (tiles.Count != expectedBandTiles)
         {
             LogWrongTileCount(name, tiles.Count, expectedBandTiles);
@@ -193,7 +191,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
 
         foreach (var tile in tiles)
         {
-            if (tile.LevelCount != published.LevelCount || !TileCodec.IsValidLength(scheme, tile.LevelCount, tile.Data.Length))
+            if (tile.LevelCount != published.LevelCount || !TileCodec.IsValidLength(tile.LevelCount, tile.Data.Length))
             {
                 LogWrongTileShape(name, tile.TileY, tile.TileX, tile.LevelCount, published.LevelCount, tile.Data.Length);
                 return false;
@@ -210,24 +208,24 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         public double MaxError { get; set; }
     }
 
-    private static void CompareValues(TileScheme scheme, FieldSlab original, List<StoredTile> tiles, Comparison result)
+    private static void CompareValues(FieldSlab original, List<StoredTile> tiles, Comparison result)
     {
         var band = original.Range;
-        var values = new float[scheme.TileHeight * scheme.TileWidth];
+        var values = new float[TileScheme.TileHeight * TileScheme.TileWidth];
         foreach (var t in tiles)
         {
-            var codec = new TileCodec(scheme, t.LevelCount, t.Data);
+            var codec = new TileCodec(t.LevelCount, t.Data);
             for (var k = 0; k < t.LevelCount; k++)
             {
                 codec.DecodeLevel(k, values);
                 var expectedLevel = original.LevelSpan(k);
-                for (var y = 0; y < scheme.TileHeight; y++)
+                for (var y = 0; y < TileScheme.TileHeight; y++)
                 {
-                    for (var x = 0; x < scheme.TileWidth; x++)
+                    for (var x = 0; x < TileScheme.TileWidth; x++)
                     {
-                        var stored = values[y * scheme.TileWidth + x];
-                        var row = t.TileY * scheme.TileHeight + y - band.I0;
-                        var col = t.TileX * scheme.TileWidth + x - band.J0;
+                        var stored = values[y * TileScheme.TileWidth + x];
+                        var row = t.TileY * TileScheme.TileHeight + y - band.I0;
+                        var col = t.TileX * TileScheme.TileWidth + x - band.J0;
                         var expected = expectedLevel[row * band.Cols + col];
                         result.Compared++;
 

@@ -26,11 +26,6 @@ internal sealed partial class Ingester(
         await using var db = await dbFactory.CreateDbContextAsync(ct);
         var layout = await CoverageLayout.LoadAsync(db, _options.Coverage, ct);
 
-        if (layout.Grid != GlobalGrid.MetOfficeGlobal10km || layout.Scheme != TileScheme.Default)
-        {
-            throw new InvalidDataException("Unsupported stored grid or tile scheme.");
-        }
-
         var writerLimit = store.WriterLimit;
         await using var coverageLock = await store.AcquireCoverageLockAsync(layout, ct);
         await ReconcileInterruptedRunsAsync(db, layout, ct);

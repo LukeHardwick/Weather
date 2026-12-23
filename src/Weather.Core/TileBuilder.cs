@@ -74,19 +74,13 @@ public sealed class TileBatch : IDisposable
 /// <summary>Cuts a cropped field (all levels, one lead time) into pooled tiles.</summary>
 public static class TileBuilder
 {
-    /// <param name="scheme">Tile dimensions.</param>
     /// <param name="slab">Decoded field values for one lead time (all levels).</param>
-    public static TileBatch Build(TileScheme scheme, FieldSlab slab)
+    public static TileBatch Build(FieldSlab slab)
     {
         var range = slab.Range;
         TileCodec.EnsureLittleEndian();
-        var tny = scheme.TileHeight;
-        var tnx = scheme.TileWidth;
-        if (tny <= 0 || tnx <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(scheme), "Tile dimensions must be positive.");
-        }
-
+        var tny = TileScheme.TileHeight;
+        var tnx = TileScheme.TileWidth;
         if (range.Rows < 0 || range.Cols < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(slab), "Cell range must not have negative dimensions.");
@@ -111,11 +105,10 @@ public static class TileBuilder
             throw new ArgumentException($"Slab has {slab.CellsPerLevel} cells per level, expected {expectedCells}.", nameof(slab));
         }
 
-        var (ty0, ty1, tx0, tx1) = scheme.TileRange(range);
+        var (ty0, ty1, tx0, tx1) = TileScheme.TileRange(range);
         var tileCount = checked((ty1 - ty0 + 1) * (tx1 - tx0 + 1));
-        var pack = scheme == TileScheme.Default;
         var rawBytes = checked(nLevels * tny * tnx * sizeof(float));
-        var tileBytes = pack ? checked(nLevels * TileCodec.BlockBytes) : rawBytes;
+        var tileBytes = checked(nLevels * TileCodec.BlockBytes);
         Span<float> scratch = stackalloc float[TileCodec.Cells];
 
         var tiles = new BuiltTile[tileCount];
@@ -133,16 +126,11 @@ public static class TileBuilder
                     var c0 = tx * tnx - range.J0;
                     var offset = idx * tileBytes;
                     var data = buf.AsMemory(offset, tileBytes);
-                    if (!pack || !TileCodec.TryPack(slab, r0, c0, range.Cols, scratch, data.Span))
+                    if (!TileCodec.TryPack(slab, r0, c0, range.Cols, scratch, data.Span))
                     {
                         fallback++;
-                        if (pack)
-                        {
-                            // A single failed level invalidates the entire packed tile.
-                            data = new byte[rawBytes];
-                        }
-
-                        TileCodec.WriteRaw(slab, r0, c0, range.Cols, scheme, data.Span);
+                        data = new byte[rawBytes];
+                        TileCodec.WriteRaw(slab, r0, c0, range.Cols, data.Span);
                     }
 
                     bytes += data.Length;
