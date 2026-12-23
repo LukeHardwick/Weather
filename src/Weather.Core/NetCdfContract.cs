@@ -73,9 +73,8 @@ public static class NetCdfContract
             }
         }
 
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Axis("latitude", "degrees_north", grid.LatitudeCount, grid.Lat);
-        Axis("longitude", "degrees_east", grid.LongitudeCount, grid.Lon);
+        Axis("latitude", "degrees_north", GlobalGrid.LatitudeCount, GlobalGrid.Lat);
+        Axis("longitude", "degrees_east", GlobalGrid.LongitudeCount, GlobalGrid.Lon);
         Vertical("pressure", expected.Pressure);
         Vertical("height", expected.Height);
         Time("forecast_reference_time", new DateTimeOffset(key.ReferenceTime).ToUnixTimeSeconds(), null);
@@ -142,8 +141,8 @@ public static class NetCdfContract
         Require(info.Units == expected.Units, "units");
         Require(info.CellMethods == expected.CellMethods, "cell methods");
         Require(info.LevelType.ToDbName() == expected.LevelType && info.Levels.SequenceEqual(expected.Levels), "ordered levels");
-        Require(info.Ny == GlobalGrid.MetOfficeGlobal10km.LatitudeCount &&
-            info.Nx == GlobalGrid.MetOfficeGlobal10km.LongitudeCount, "grid dimensions");
+        Require(info.Ny == GlobalGrid.LatitudeCount &&
+            info.Nx == GlobalGrid.LongitudeCount, "grid dimensions");
     }
 
     internal static void ValidateAxis(float[] values, int count, Func<int, double> centre, string name)

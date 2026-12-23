@@ -15,9 +15,8 @@ internal sealed record DatasetDefinition(int Version, string Dataset, ImmutableA
         using var resource = typeof(DatasetDefinition).Assembly.GetManifestResourceStream("global-deterministic-10km.v1.json")!;
         var definition = JsonSerializer.Deserialize<DatasetDefinition>(resource,
             JsonSerializerOptions.Web)!;
-        var grid = GlobalGrid.MetOfficeGlobal10km;
         if (definition.Version != 1 || definition.Dataset != CoverageLayout.DefaultDatasetCode ||
-            definition.Rows != grid.LatitudeCount || definition.Columns != grid.LongitudeCount || definition.DataType != "float32")
+            definition.Rows != GlobalGrid.LatitudeCount || definition.Columns != GlobalGrid.LongitudeCount || definition.DataType != "float32")
         {
             throw new InvalidDataException("Unsupported dataset definition.");
         }

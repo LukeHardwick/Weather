@@ -4,31 +4,28 @@ namespace Weather.Core;
 /// A regular latitude/longitude grid whose cell centres are at
 /// lat = OriginLatitude + i * LatitudeStep (row i) and lon = OriginLongitude + j * LongitudeStep (column j).
 /// </summary>
-public sealed record GlobalGrid(
-    string Code,
-    int LongitudeCount,
-    int LatitudeCount,
-    double OriginLongitude,
-    double OriginLatitude,
-    double LongitudeStep,
-    double LatitudeStep)
+public static class GlobalGrid
 {
-    /// <summary>Met Office global 10km "standard" grid (2560 x 1920), as found in the files' latitude/longitude variables.</summary>
-    public static readonly GlobalGrid MetOfficeGlobal10km =
-        new("metoffice-global-10km", 2560, 1920, -179.9296875, -89.953125, 0.140625, 0.09375);
+    public const string Code = "metoffice-global-10km";
+    public const int LongitudeCount = 2560;
+    public const int LatitudeCount = 1920;
+    public const double OriginLongitude = -179.9296875;
+    public const double OriginLatitude = -89.953125;
+    public const double LongitudeStep = 0.140625;
+    public const double LatitudeStep = 0.09375;
 
-    public double Lat(int i) => OriginLatitude + i * LatitudeStep;
-    public double Lon(int j) => OriginLongitude + j * LongitudeStep;
+    public static double Lat(int i) => OriginLatitude + i * LatitudeStep;
+    public static double Lon(int j) => OriginLongitude + j * LongitudeStep;
 
     /// <summary>Fractional row/column of a lat/lon. Longitude is wrapped into [-180, 180).</summary>
-    public (double I, double J) Fractional(double lat, double lon)
+    public static (double I, double J) Fractional(double lat, double lon)
     {
         lon = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
         return ((lat - OriginLatitude) / LatitudeStep, (lon - OriginLongitude) / LongitudeStep);
     }
 
     /// <summary>Inclusive index range of cell centres inside a lat/lon box (no date-line wrapping).</summary>
-    public CellRange RangeFor(BoundingBox box)
+    public static CellRange RangeFor(BoundingBox box)
     {
         if (!double.IsFinite(box.MinLatitude) || !double.IsFinite(box.MaxLatitude)
             || !double.IsFinite(box.MinLongitude) || !double.IsFinite(box.MaxLongitude))

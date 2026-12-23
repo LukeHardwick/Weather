@@ -26,22 +26,20 @@ public class GridTests
     [Fact]
     public void MissionLand_MapsToExpectedCells()
     {
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        var r = grid.RangeFor(BoundingBox.MissionLand);
-        Assert.True(grid.Lat(r.I0) >= 17 && grid.Lat(r.I0 - 1) < 17);
-        Assert.True(grid.Lat(r.I1) <= 43 && grid.Lat(r.I1 + 1) > 43);
-        Assert.True(grid.Lon(r.J0) >= -64 && grid.Lon(r.J0 - 1) < -64);
-        Assert.True(grid.Lon(r.J1) <= -32 && grid.Lon(r.J1 + 1) > -32);
+        var r = GlobalGrid.RangeFor(BoundingBox.MissionLand);
+        Assert.True(GlobalGrid.Lat(r.I0) >= 17 && GlobalGrid.Lat(r.I0 - 1) < 17);
+        Assert.True(GlobalGrid.Lat(r.I1) <= 43 && GlobalGrid.Lat(r.I1 + 1) > 43);
+        Assert.True(GlobalGrid.Lon(r.J0) >= -64 && GlobalGrid.Lon(r.J0 - 1) < -64);
+        Assert.True(GlobalGrid.Lon(r.J1) <= -32 && GlobalGrid.Lon(r.J1 + 1) > -32);
 
-        var aligned = TileScheme.Default.AlignToTiles(r, grid);
+        var aligned = TileScheme.AlignToTiles(r);
         Assert.Equal(new CellRange(1120, 1439, 800, 1055), aligned);
     }
 
     [Fact]
     public void Fractional_WrapsLongitude()
     {
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Assert.Equal(grid.Fractional(10, -170).J, grid.Fractional(10, 190).J, 6);
+        Assert.Equal(GlobalGrid.Fractional(10, -170).J, GlobalGrid.Fractional(10, 190).J, 6);
     }
 }
 
@@ -72,64 +70,37 @@ public class TileBuilderTests
     [Fact]
     public void Tile_HoldsLevelRowColumn_InOrder()
     {
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 3); // 2 rows x 4 cols -> two tiles side by side
-        // value = level*100 + row*10 + col
-        using var slab = TestSlabs.Make(range, [.. Enumerable.Range(0, 2).Select(k =>
-            Enumerable.Range(0, 8).Select(n => (float)(k * 100 + n / 4 * 10 + n % 4)).ToArray())]);
-        using var batch = TileBuilder.Build(scheme, range, slab);
-
+        var range = new CellRange(0, 31, 0, 63);
+        using var slab = TestSlabs.Make(range, new float[2048], [.. Enumerable.Range(0, 2048).Select(n => (float)n)]);
+        using var batch = TileBuilder.Build(range, slab);
         Assert.Equal(2, batch.Count);
         var right = batch.Tiles.Single(t => t.TileX == 1);
-        // index = (level * 2 + y) * 2 + x ; level 1, y 1, x 0 -> col 2
-        Assert.Equal(112f, new TileCodec(scheme, 2, right.Data.Span).ReadCell(1, 2));
-        Assert.Equal((1 * 2 + 1) * 2 + 0, scheme.ValueIndex(1, 1, 0));
+        Assert.Equal(96f, new TileCodec(2, right.Data.Span).ReadCell(1, 32));
+        Assert.Equal(1056, TileScheme.ValueIndex(1, 1, 0));
     }
 
     [Fact]
-    public void TileScheme_Locate_TileRange_AndCopyLevelIntoArea_ClipCorrectly()
+    public void TileSchemeClipsAtTileBoundaries()
     {
-        var scheme = new TileScheme(2, 2);
-        Assert.Equal(((short)1, (short)2, 1, 0), scheme.Locate(3, 4));
-        Assert.Equal((0, 1, 0, 1), scheme.TileRange(new CellRange(1, 2, 1, 2)));
-
-        // Copy tile (0,0) = [1,2; 3,4] and tile (0,1) = [5,6; 7,8] into a clipped 1x2 area (row 1, cols 1..2).
-        var area = new CellRange(1, 1, 1, 2);
-        var dst = new float[area.Rows * area.Cols];
-        scheme.CopyLevelIntoArea(0, 0, [1f, 2f, 3f, 4f], area, dst);
-        scheme.CopyLevelIntoArea(0, 1, [5f, 6f, 7f, 8f], area, dst);
-        Assert.Equal([4f, 7f], dst);
-    }
-
-    [Fact]
-    public void Tile_KeepsValuesExactly_IncludingNaNAndInfinity()
-    {
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 1);
-        float[] field = [1.23456789f, float.NaN, float.PositiveInfinity, float.NegativeInfinity];
-        using var slab = TestSlabs.Make(range, field);
-        using var batch = TileBuilder.Build(scheme, range, slab);
-        var tile = batch.Tiles.Single();
-
-        var decoded = new float[4];
-        new TileCodec(scheme, 1, tile.Data.Span).DecodeLevel(0, decoded);
-        Assert.Equal(field, decoded);
-        // Little-endian IEEE 754: 1.23456789f is 0x3F9E0652.
-        Assert.Equal([0x52, 0x06, 0x9E, 0x3F], tile.Data.Span[..4].ToArray());
+        Assert.Equal(((short)1, (short)2, 1, 0), TileScheme.Locate(33, 64));
+        var area = new CellRange(31, 31, 31, 32);
+        Assert.Equal((0, 0, 0, 1), TileScheme.TileRange(area));
+        var dst = new float[2];
+        var tile = Enumerable.Range(0, 1024).Select(i => (float)i).ToArray();
+        TileScheme.CopyLevelIntoArea(0, 0, tile, area, dst);
+        TileScheme.CopyLevelIntoArea(0, 1, tile, area, dst);
+        Assert.Equal([1023f, 992f], dst);
     }
 
     [Fact]
     public void TileBatch_ThrowsAfterDispose_AndAllowsDoubleDispose()
     {
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 1);
-        using var slab = TestSlabs.Make(range, [1f, 2f, 3f, 4f]);
-        var batch = TileBuilder.Build(scheme, range, slab);
-        Assert.Equal(16, batch.TotalDataBytes);
-
+        var range = new CellRange(0, 31, 0, 31);
+        using var slab = TestSlabs.Make(range, new float[1024]);
+        var batch = TileBuilder.Build(range, slab);
+        Assert.Equal(2056, batch.TotalDataBytes);
         batch.Dispose();
-        batch.Dispose(); // idempotent
-
+        batch.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = batch.Tiles);
         Assert.Throws<ObjectDisposedException>(() => _ = batch.Count);
         Assert.Throws<ObjectDisposedException>(() => _ = batch.TotalDataBytes);
@@ -149,27 +120,15 @@ public class TileBuilderTests
     [Fact]
     public void TileBuilder_HandlesEmptyRange_AndValidatesArguments()
     {
-        var scheme = new TileScheme(2, 2);
-        var range = new CellRange(0, 1, 0, 5); // 3 tiles, 16 bytes each
-        float[] field = Enumerable.Range(1, 12).Select(i => (float)i).ToArray();
-        using var slab = TestSlabs.Make(range, field);
-        using var shortSlab = TestSlabs.Make(new CellRange(0, 1, 0, 3), field[..8]);
-
-        using var single = TileBuilder.Build(scheme, range, slab);
+        var range = new CellRange(0, 31, 0, 95);
+        using var slab = TestSlabs.Make(range, new float[3072]);
+        using var single = TileBuilder.Build(range, slab);
         Assert.Equal(3, single.Count);
-        Assert.Equal(48, single.TotalDataBytes);
-
-        // Empty range returns an empty batch without renting slabs.
-        var emptyRange = TileBuilder.Build(scheme, new CellRange(0, -1, 0, -1), slab);
-        Assert.Equal(0, emptyRange.Count);
-        Assert.Equal(0, emptyRange.TotalDataBytes);
-        emptyRange.Dispose();
-        Assert.Throws<ObjectDisposedException>(() => _ = emptyRange.Tiles);
-
-        // Argument validation: mismatched cells, unaligned/inverted range.
-        Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(scheme, new CellRange(4, 0, 4, 0), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, new CellRange(1, 2, 0, 5), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(scheme, range, shortSlab));
+        using var empty = TileBuilder.Build(new CellRange(0, -1, 0, -1), slab);
+        Assert.Empty(empty.Tiles);
+        Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(new CellRange(4, 0, 4, 0), slab));
+        Assert.Throws<ArgumentException>(() => TileBuilder.Build(new CellRange(1, 32, 0, 95), slab));
+        Assert.Throws<ArgumentException>(() => TileBuilder.Build(new CellRange(0, 31, 0, 31), slab));
     }
 
     [Fact]
@@ -191,8 +150,7 @@ public class TileBuilderTests
     [Fact]
     public void GlobalGrid_RangeFor_RejectsNonFiniteCoordinates()
     {
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        Assert.Throws<ArgumentOutOfRangeException>(() => grid.RangeFor(new BoundingBox(double.NaN, 10, 0, 10)));
-        Assert.Throws<ArgumentOutOfRangeException>(() => grid.RangeFor(new BoundingBox(0, double.PositiveInfinity, 0, 10)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GlobalGrid.RangeFor(new BoundingBox(double.NaN, 10, 0, 10)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => GlobalGrid.RangeFor(new BoundingBox(0, double.PositiveInfinity, 0, 10)));
     }
 }

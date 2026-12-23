@@ -148,6 +148,7 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 * **Lookup & bookkeeping tables (EF Core):** `dataset`, `grid`, `tile_scheme`, `coverage`, `parameter`, `model_run`,
   `expected_file`, `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated manifest (batched with
   `ON CONFLICT DO NOTHING`).
+* **Geometry** is fixed to the Met Office global 10 km grid and 32 × 32 tiles. Readers and writers reject incompatible stored geometry. Coverage bounds remain configurable.
 * **Dynamic values (`tile`, binary COPY, partitioned by `valid_time`):** one row per `(coverage_id, parameter_id, valid_time, tile_y, tile_x)`,
   holding every level of a 32×32-cell tile, with `reference_time` stored as provenance. On overlap, **newer `reference_time` wins**
   (older runs record `superseded` in `ingested_file` and never clobber fresher forecasts). `data` stores 32×32 levels as UInt16 offsets with a float32 minimum and step.

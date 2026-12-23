@@ -145,14 +145,13 @@ public class IngestPlanningTests
     [Fact]
     public void SplitBands_KeepsSmallCoveragesSingleBand_AndSplitsWorldPressureInto128RowBands()
     {
-        var scheme = TileScheme.Default; // 32x32
         var missionLand = new CellRange(1120, 1439, 800, 1055); // 320x256
         var world = new CellRange(0, 1919, 0, 2559); // 1920x2560
 
-        Assert.Single(scheme.SplitBands(missionLand, levelCount: 37));
-        Assert.Single(scheme.SplitBands(world, levelCount: 1));
+        Assert.Single(TileScheme.SplitBands(missionLand, levelCount: 37));
+        Assert.Single(TileScheme.SplitBands(world, levelCount: 1));
 
-        var worldPressure = scheme.SplitBands(world, levelCount: 37);
+        var worldPressure = TileScheme.SplitBands(world, levelCount: 37);
         Assert.Equal(15, worldPressure.Count); // 1920 / 128 = 15 exact bands
         Assert.All(worldPressure, b =>
         {
@@ -171,7 +170,7 @@ public class IngestPlanningTests
     public void WorkerBudgetBoundsWorldBandsAndReservesTheCoverageConnection()
     {
         var world = new CellRange(0, 1919, 0, 2559);
-        var band = TileScheme.Default.SplitBands(world, 20)[0];
+        var band = TileScheme.SplitBands(world, 20)[0];
         var budget = WorkerBudget.ForBand(band, 20, 256, 4);
         Assert.InRange(budget.Decoders, 1, 3);
         Assert.Equal(budget.Decoders, budget.Writers);

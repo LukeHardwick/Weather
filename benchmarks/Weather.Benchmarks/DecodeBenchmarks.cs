@@ -20,8 +20,7 @@ public class DecodeBenchmarks
         _pressureFile = Directory.GetFiles(dir, "*-temperature_on_pressure_levels.nc").First();
         _singleFile = Directory.GetFiles(dir, "*temperature_at_screen_level.nc").First();
 
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        _missionLand = TileScheme.Default.AlignToTiles(grid.RangeFor(BoundingBox.MissionLand), grid);
+        _missionLand = TileScheme.AlignToTiles(GlobalGrid.RangeFor(BoundingBox.MissionLand));
 
         _pressureSlab = NetCdfFieldReader.ReadSlab(_pressureFile, _missionLand);
         _singleSlab = NetCdfFieldReader.ReadSlab(_singleFile, _missionLand);
@@ -58,14 +57,14 @@ public class DecodeBenchmarks
     [Benchmark]
     public long TileBuilder_SingleLevelField_80Tiles()
     {
-        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, _singleSlab!);
+        using var batch = TileBuilder.Build(_missionLand, _singleSlab!);
         return batch.TotalDataBytes;
     }
 
     [Benchmark]
     public long TileBuilder_PressureField_80Tiles()
     {
-        using var batch = TileBuilder.Build(TileScheme.Default, _missionLand, _pressureSlab!);
+        using var batch = TileBuilder.Build(_missionLand, _pressureSlab!);
         return batch.TotalDataBytes;
     }
 }

@@ -15,9 +15,7 @@ internal static class BlockMemoryProfile
         var dir = BenchServices.SamplesDir();
         var tempFile = Directory.GetFiles(dir, "*-temperature_on_pressure_levels.nc").First();
         var windDirFile = Directory.GetFiles(dir, "*wind_direction_on_pressure_levels.nc").First();
-        var grid = GlobalGrid.MetOfficeGlobal10km;
-        var scheme = TileScheme.Default;
-        var range = scheme.AlignToTiles(grid.RangeFor(BoundingBox.MissionLand), grid);
+        var range = TileScheme.AlignToTiles(GlobalGrid.RangeFor(BoundingBox.MissionLand));
 
         GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
         using var sampler = new PeakMemorySampler();
@@ -51,7 +49,7 @@ internal static class BlockMemoryProfile
         TileBatch Encode(string path)
         {
             using var slab = NetCdfFieldReader.ReadSlab(path, range);
-            return TileBuilder.Build(scheme, range, slab);
+            return TileBuilder.Build(range, slab);
         }
     }
 }
