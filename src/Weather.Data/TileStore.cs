@@ -6,10 +6,7 @@ using Weather.Core;
 
 namespace Weather.Data;
 
-public delegate Task WriteBatchAsync(TileBatch batch, CancellationToken ct);
-
-/// <summary>Produce all bands in order for a single field transaction.</summary>
-public delegate Task StreamBatchesAsync(WriteBatchAsync writeBatch, CancellationToken ct);
+public delegate IEnumerable<TileBatch> ReadBatches(CancellationToken ct);
 
 /// <summary>Metadata identifying one NetCDF file being written to <c>tile</c> or <c>static_tile</c>.</summary>
 public readonly record struct TileFileWrite(
@@ -146,40 +143,33 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         TileFileWrite target,
         TileBatch batch,
         CancellationToken ct = default) =>
-        WriteFileCoreAsync(target, isStatic: false, (writeBatch, token) => writeBatch(batch, token), ct);
+        WriteFileCoreAsync(target, isStatic: false, _ => [batch], ct);
 
     /// <summary>
     /// Atomically streams one or more <see cref="TileBatch"/> bands into <c>tile</c> and records <c>ingested_file</c>.
-    /// Checks for a newer owning run before invoking <paramref name="streamBatches"/> so superseded files skip decoding.
+    /// Checks for a newer owning run before invoking <paramref name="readBatches"/> so superseded files skip decoding.
     /// </summary>
     public Task<TileWriteResult> WriteDynamicFileAsync(
         TileFileWrite target,
-        StreamBatchesAsync streamBatches,
+        ReadBatches readBatches,
         CancellationToken ct = default) =>
-        WriteFileCoreAsync(target, isStatic: false, streamBatches, ct);
+        WriteFileCoreAsync(target, isStatic: false, readBatches, ct);
 
     /// <summary>
     /// Atomically populates <c>static_tile</c> for a time-invariant parameter (such as <c>height_of_orography</c>).
     /// If another run has already populated the coverage, records <c>superseded</c> without invoking
-    /// <paramref name="streamBatches"/>.
+    /// <paramref name="readBatches"/>.
     /// </summary>
     public Task<TileWriteResult> WriteStaticFileAsync(
         TileFileWrite target,
-        StreamBatchesAsync streamBatches,
+        ReadBatches readBatches,
         CancellationToken ct = default) =>
-        WriteFileCoreAsync(target, isStatic: true, streamBatches, ct);
+        WriteFileCoreAsync(target, isStatic: true, readBatches, ct);
 
     public async Task RecordFileFailureAsync(int runId, string fileName, long sizeBytes, string error, CancellationToken ct = default)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
-        await using var cmd = new NpgsqlCommand(UpsertFileSql, conn);
-        cmd.Parameters.AddWithValue(runId);
-        cmd.Parameters.AddWithValue(fileName);
-        cmd.Parameters.AddWithValue(sizeBytes);
-        cmd.Parameters.AddWithValue(FileOutcome.Failed);
-        cmd.Parameters.AddWithValue(error);
-        cmd.Parameters.AddWithValue(NpgsqlDbType.Text, DBNull.Value);
-        await cmd.ExecuteNonQueryAsync(ct);
+        await RecordOutcomeAsync(conn, null, runId, fileName, sizeBytes, FileOutcome.Failed, error, null, ct);
     }
 
     public async Task FreezePartitionAsync(string partition, CancellationToken ct = default)
@@ -200,7 +190,7 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
     private async Task<TileWriteResult> WriteFileCoreAsync(
         TileFileWrite target,
         bool isStatic,
-        StreamBatchesAsync streamBatches,
+        ReadBatches readBatches,
         CancellationToken ct)
     {
         await using var conn = await dataSource.OpenConnectionAsync(ct);
@@ -232,8 +222,8 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
             }
         }
 
-        var result = await StageFieldAsync(conn, tx, target, isStatic, streamBatches, ct);
-        await RecordOutcomeAsync(conn, tx, target, result.Written ? FileOutcome.Ok : FileOutcome.Superseded, ct);
+        var result = await StageFieldAsync(conn, tx, target, isStatic, readBatches, ct);
+        await RecordOutcomeAsync(conn, tx, target.RunId, target.FileName, target.SizeBytes, result.Written ? FileOutcome.Ok : FileOutcome.Superseded, null, target.SourceSha256, ct);
         try
         {
             await tx.CommitAsync(ct);
@@ -246,11 +236,28 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         return result;
     }
 
-    private static Task<DateTime?> GetOwnerAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
-        TileFileWrite file, bool isStatic, CancellationToken ct) =>
-        isStatic
-            ? GetStaticTileReferenceTimeAsync(conn, tx, file.CoverageId, file.ParameterId, ct)
-            : GetTileReferenceTimeAsync(conn, tx, file.CoverageId, file.ParameterId, file.ValidTime, ct);
+    private static async Task<DateTime?> GetOwnerAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
+        TileFileWrite file, bool isStatic, CancellationToken ct)
+    {
+        await using var cmd = SlotCommand(conn, tx, file, isStatic,
+            "SELECT reference_time FROM static_availability WHERE coverage_id = $1 AND parameter_id = $2",
+            "SELECT reference_time FROM field_availability WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3");
+        return await cmd.ExecuteScalarAsync(ct) is DateTime owner ? owner.ToUniversalTime() : null;
+    }
+
+    private static NpgsqlCommand SlotCommand(NpgsqlConnection conn, NpgsqlTransaction tx, TileFileWrite file,
+        bool isStatic, string terrain, string forecast)
+    {
+        var cmd = new NpgsqlCommand(isStatic ? terrain : forecast, conn, tx);
+        cmd.Parameters.AddWithValue(file.CoverageId);
+        cmd.Parameters.AddWithValue(file.ParameterId);
+        if (!isStatic)
+        {
+            cmd.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, file.ValidTime);
+        }
+
+        return cmd;
+    }
 
     // Terrain keeps its first owner. Forecasts keep the latest. Either owner can correct its own field.
     public static bool IsSuperseded(bool isStatic, DateTime? owner, DateTime incoming) =>
@@ -258,7 +265,7 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
 
     private static async Task<TileWriteResult> StageFieldAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
         TileFileWrite target, bool isStatic,
-        StreamBatchesAsync streamBatches, CancellationToken ct)
+        ReadBatches readBatches, CancellationToken ct)
     {
         var existingRef = await GetOwnerAsync(conn, tx, target, isStatic, ct);
         if (IsSuperseded(isStatic, existingRef, target.ReferenceTime))
@@ -268,25 +275,19 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
 
         if (existingRef is not null)
         {
-            if (isStatic)
-            {
-                await DeleteStaticTilesAsync(conn, tx, target.CoverageId, target.ParameterId, ct);
-            }
-            else
-            {
-                await DeleteTilesAsync(conn, tx, target.CoverageId, target.ParameterId, target.ValidTime, ct);
-            }
+            await using var delete = SlotCommand(conn, tx, target, isStatic,
+                "DELETE FROM static_tile WHERE coverage_id = $1 AND parameter_id = $2",
+                "DELETE FROM tile WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3");
+            await delete.ExecuteNonQueryAsync(ct);
         }
 
         var tiles = 0;
         var fallback = 0;
         var levels = 0;
         long bytes = 0;
-        await using (var importer = isStatic
-            ? await TileCopyWriter.BeginStaticCopyAsync(conn, ct)
-            : await TileCopyWriter.BeginCopyAsync(conn, "tile", ct))
+        await using (var importer = await TileCopyWriter.BeginCopyAsync(conn, isStatic, ct))
         {
-            await streamBatches(async (batch, token) =>
+            foreach (var batch in readBatches(ct))
             {
                 foreach (var tile in batch.Tiles)
                 {
@@ -304,15 +305,9 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
 
                 tiles += batch.Count;
                 bytes += batch.TotalDataBytes;
-                if (isStatic)
-                {
-                    await TileCopyWriter.WriteStaticBatchAsync(importer, target.CoverageId, target.ParameterId, target.ReferenceTime, batch, token);
-                }
-                else
-                {
-                    await TileCopyWriter.WriteBatchAsync(importer, target.ValidTime, target.ReferenceTime, target.CoverageId, target.ParameterId, batch, token);
-                }
-            }, ct);
+                await TileCopyWriter.WriteBatchAsync(importer, target, isStatic, batch, ct);
+            }
+
             await importer.CompleteAsync(ct);
         }
 
@@ -368,82 +363,16 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         }
     }
 
-    private static async Task<DateTime?> GetTileReferenceTimeAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        short coverageId,
-        short parameterId,
-        DateTime validTime,
-        CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT reference_time FROM field_availability WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3",
-            conn, tx);
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
-        cmd.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = validTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
-        var result = await cmd.ExecuteScalarAsync(ct);
-        return result is DateTime dt ? dt.ToUniversalTime() : null;
-    }
-
-    private static async Task DeleteTilesAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        short coverageId,
-        short parameterId,
-        DateTime validTime,
-        CancellationToken ct)
-    {
-        await using var del = new NpgsqlCommand(
-            "DELETE FROM tile WHERE coverage_id = $1 AND parameter_id = $2 AND valid_time = $3",
-            conn, tx);
-        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
-        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
-        del.Parameters.Add(new NpgsqlParameter<DateTime> { TypedValue = validTime, NpgsqlDbType = NpgsqlDbType.TimestampTz });
-        await del.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task<DateTime?> GetStaticTileReferenceTimeAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        short coverageId,
-        short parameterId,
-        CancellationToken ct)
-    {
-        await using var cmd = new NpgsqlCommand(
-            "SELECT reference_time FROM static_availability WHERE coverage_id = $1 AND parameter_id = $2",
-            conn, tx);
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
-        cmd.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
-        var result = await cmd.ExecuteScalarAsync(ct);
-        return result is DateTime dt ? dt.ToUniversalTime() : null;
-    }
-
-    private static async Task DeleteStaticTilesAsync(
-        NpgsqlConnection conn,
-        NpgsqlTransaction tx,
-        short coverageId,
-        short parameterId,
-        CancellationToken ct)
-    {
-        await using var del = new NpgsqlCommand(
-            "DELETE FROM static_tile WHERE coverage_id = $1 AND parameter_id = $2",
-            conn, tx);
-        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = coverageId });
-        del.Parameters.Add(new NpgsqlParameter<short> { TypedValue = parameterId });
-        await del.ExecuteNonQueryAsync(ct);
-    }
-
-    private static async Task RecordOutcomeAsync(NpgsqlConnection conn, NpgsqlTransaction tx,
-        TileFileWrite target, string status, CancellationToken ct)
+    private static async Task RecordOutcomeAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, int runId,
+        string fileName, long size, string status, string? error, string? digest, CancellationToken ct)
     {
         await using var upsert = new NpgsqlCommand(UpsertFileSql, conn, tx);
-        upsert.Parameters.AddWithValue(target.RunId);
-        upsert.Parameters.AddWithValue(target.FileName);
-        upsert.Parameters.AddWithValue(target.SizeBytes);
+        upsert.Parameters.AddWithValue(runId);
+        upsert.Parameters.AddWithValue(fileName);
+        upsert.Parameters.AddWithValue(size);
         upsert.Parameters.AddWithValue(status);
-        upsert.Parameters.AddWithValue(DBNull.Value);
-        upsert.Parameters.AddWithValue(target.SourceSha256);
+        upsert.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)error ?? DBNull.Value);
+        upsert.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)digest ?? DBNull.Value);
         await upsert.ExecuteNonQueryAsync(ct);
     }
 }

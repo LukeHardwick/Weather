@@ -33,8 +33,8 @@ internal sealed class FileProcessor(TileStore store)
             dbTime.Start();
             revision.Stamp.Check(file.Path);
             var result = field.IsStatic
-                ? await store.WriteStaticFileAsync(target, StreamBandsAsync, ct)
-                : await store.WriteDynamicFileAsync(target, StreamBandsAsync, ct);
+                ? await store.WriteStaticFileAsync(target, ReadBatches, ct)
+                : await store.WriteDynamicFileAsync(target, ReadBatches, ct);
             dbTime.Stop();
             var decodeMs = read.ElapsedMilliseconds + encode.ElapsedMilliseconds;
             var dbMs = dbTime.ElapsedMilliseconds - (prepared is null ? decodeMs : 0);
@@ -61,12 +61,12 @@ internal sealed class FileProcessor(TileStore store)
             return batch;
         }
 
-        async Task StreamBandsAsync(WriteBatchAsync writeBatch, CancellationToken token)
+        IEnumerable<TileBatch> ReadBatches(CancellationToken token)
         {
             if (prepared is not null)
             {
-                await writeBatch(prepared, token);
-                return;
+                yield return prepared;
+                yield break;
             }
 
             // Never keep more than one World band alive.
@@ -79,7 +79,7 @@ internal sealed class FileProcessor(TileStore store)
                 read.Stop();
                 // Return both buffers after COPY so the continuation can reuse them for its next band.
                 using var batch = EncodeBand(slab);
-                await writeBatch(batch, token);
+                yield return batch;
             }
 
             revision.Stamp.Check(file.Path);
