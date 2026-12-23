@@ -39,7 +39,7 @@ Each 32 × 32 tile contains all levels so a single row supplies a vertical profi
 
 ## If a worker stops
 
-Replay the same immutable input. A field transaction either commits in full or rolls back. A lost commit acknowledgement requires a check under the field lock before repeating the transaction. A retry must be able to produce all bands again. The next coverage writer reconciles interrupted runs from durable outcomes. See [recovery and exit codes](../README.md#recovery-and-exit-codes).
+Replay the same immutable input. A field transaction either commits in full or rolls back. A lost commit acknowledgement requires a check under the field lock before repeating the transaction. A database error ends scheduling and exits 5. The caller replays the same immutable files. An uncertain commit remains unfinished in the report until that replay checks the durable digest. The next coverage writer reconciles interrupted runs from durable outcomes. See [recovery and exit codes](../README.md#recovery-and-exit-codes).
 
 ## Where to change behaviour
 

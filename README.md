@@ -108,7 +108,14 @@ Neither metadata inspection nor hashing proves that every compressed chunk decod
 
 ### Recovery and exit codes
 
-Run the same selection again after an interruption, using a new report path. Provide the original immutable files. Only use `--correct` for reviewed revisions. The next writer for the coverage reconciles interrupted runs with their stored manifests before beginning work. Transactions cover one entire field, including all World bands. Successful acknowledgements request PostgreSQL `synchronous_commit=on`. Use a server with fsync enabled and reliable durable storage. A lost acknowledgement leaves the result uncertain until checked. Transient Npgsql failures permit two retries of the field transaction with 100 and 200 ms delays. A transaction lock serialises checks against any finishing attempt. A final uncertain commit gets a readback before giving up. Remaining errors require operator review and replay.
+Run the same selection again after an interruption, using a new report path. Provide the original immutable files. Only use `--correct` for reviewed revisions. The next writer for the coverage reconciles interrupted runs with their stored manifests before beginning work. Transactions cover one entire field, including all World bands. Successful acknowledgements request PostgreSQL `synchronous_commit=on`. Use a server with fsync enabled and reliable durable storage. A lost acknowledgement leaves the result uncertain until checked. Each field transaction gets one attempt. On database failure the CLI stops admitting
+work and starting cycles, lets active transactions settle and exits 5. Check
+`UncertainCommits` for filenames with an unknown result. They remain unfinished in
+the invocation report and never get a definitive failure record. The retries counter
+has been removed. Rerun the same immutable selection with the original correction
+approval if needed. The next invocation checks the digest again after acquiring the
+field lock in case a previous commit was still finishing. Successful revisions skip
+and the remaining files load. Maintenance failure remains independently recoverable.
 
 | Exit | Meaning |
 |---|---|
@@ -128,7 +135,7 @@ The decoder limit uses a 512 MiB budget for live pixel buffers based on the larg
 
 Run `ConnectionStrings__Weather='' dotnet test -c Release` for unit tests. Use `dotnet test -c Release` with a migrated **disposable** database for the integration suite. Those tests create and remove test rows and partitions.
 
-With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
+With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. Set `PGHOST` to the disposable local PostgreSQL Unix socket directory. The test suppresses the server COMMIT reply after COPY, checks durable tuple versions and replays the interrupted selection. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
 
 The Release test runner can also be invoked directly with `dotnet tests/Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
 

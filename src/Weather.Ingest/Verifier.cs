@@ -36,7 +36,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         }
 
         var allOk = true;
-        foreach (var f in files)
+        foreach (var (f, field, revision, info, _) in files)
         {
             var name = Path.GetFileName(f.Path);
             if (!runs.TryGetValue(f.ReferenceTime, out var run) || (run.Status != RunStatus.Complete && !(subset && run.Status == RunStatus.Partial)))
@@ -48,7 +48,6 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
 
             // One consistent snapshot for the outcome, publication and all World bands of this field.
             await using var snapshot = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
-            var revision = plan.Revisions[f.Path];
             revision.Stamp.Check(f.Path);
             if (!await db.IngestedFiles.AnyAsync(i => i.RunId == run.Id && i.FileName == name &&
                 i.SourceSha256 == revision.Sha256 && (i.Status == FileOutcome.Ok || i.Status == FileOutcome.Superseded), ct))
@@ -65,14 +64,13 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
                 continue;
             }
 
-            var field = DatasetDefinition.Current.Parameters[f.ParameterCode];
             PublishedField? published = field.IsStatic
                 ? await db.StaticAvailability.AsNoTracking().SingleOrDefaultAsync(a =>
                     a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id, ct)
                 : await db.FieldAvailability.AsNoTracking().SingleOrDefaultAsync(a =>
                     a.CoverageId == layout.Coverage.Id && a.ParameterId == p.Id && a.ValidTime == f.ValidTime, ct);
-            if (published is null || !p.Matches(plan.Fields[f.ParameterCode]) ||
-                !ValidPublication(published, f, field, revision, layout, plan.Fields[f.ParameterCode].LevelCount))
+            if (published is null || !p.Matches(info) ||
+                !ValidPublication(published, f, field, revision, layout, info.LevelCount))
             {
                 LogRunNotLoaded(name, layout.Coverage.Name, "missing or inconsistent field availability");
                 allOk = false;
