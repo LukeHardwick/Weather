@@ -19,7 +19,7 @@ The selected 24 hours cross a UTC partition boundary. A calendar day from 00Z th
 
 An interval forecast describes the preceding hour or three hours. At T+0 the new run has no preceding forecast interval. Selecting T+0 through T+5 would lose the hourly accumulations at cycle boundaries and every T+6 three-hour gust. Starting at T+1 also keeps analysis fields out of the operational forecast series.
 
-The [v1 manifest](global-deterministic-10km.v1.json) defines 53 parameters.
+The [v1 manifest](../src/Weather.Ingest/DatasetDefinition.cs) defines 53 parameters.
 
 | Schedule | Parameters | Operational leads | Files per run |
 |---|---:|---|---:|

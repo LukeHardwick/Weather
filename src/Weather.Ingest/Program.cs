@@ -70,8 +70,8 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
         Console.WriteLine(JsonSerializer.Serialize(new
         {
             mode = scope.Subset ? "subset" : "operational",
-            runs = plan.Runs.Select(r => new { r.Dataset, r.Coverage, r.ReferenceTime, expected = r.Expected.Count, selected = r.Files.Length }),
-            bytes = plan.Revisions.Values.Sum(r => r.Stamp.Length),
+            runs = plan.Runs.Select(r => r.Plan).Select(r => new { r.Dataset, r.Coverage, r.ReferenceTime, expected = r.Expected.Count, selected = r.Files.Length }),
+            bytes = plan.Runs.Sum(r => r.SourceBytes),
             metadataSeconds = plan.MetadataTime.TotalSeconds,
             sha256Seconds = plan.DigestTime.TotalSeconds
         }));
@@ -90,9 +90,9 @@ async Task<int> ExecuteCommandAsync(Command command, ParseResult result, Cancell
         var worker = host.Services.GetRequiredService<Ingester>();
         try
         {
-            var summaries = await worker.RunAsync(plan, scope, ct);
+            await worker.RunAsync(plan, scope, ct);
             ct.ThrowIfCancellationRequested();
-            return ExitCode.DetermineExitCode(summaries, scope.Subset);
+            return ExitCode.DetermineExitCode(worker.Summaries, scope.Subset);
         }
         finally
         {

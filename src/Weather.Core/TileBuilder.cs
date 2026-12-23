@@ -19,10 +19,15 @@ public sealed class TileBatch : IDisposable
     private byte[]? _slab;
     private readonly BuiltTile[] _tiles;
 
-    internal TileBatch(byte[] slab, BuiltTile[] tiles)
+    private readonly long _bytes;
+    public int FallbackCount { get; }
+
+    internal TileBatch(byte[] slab, BuiltTile[] tiles, long bytes = 0, int fallbackCount = 0)
     {
         _slab = slab;
         _tiles = tiles;
+        _bytes = bytes;
+        FallbackCount = fallbackCount;
     }
 
     /// <summary>
@@ -52,13 +57,7 @@ public sealed class TileBatch : IDisposable
         get
         {
             ObjectDisposedException.ThrowIf(_slab is null, this);
-            long total = 0;
-            foreach (var tile in _tiles)
-            {
-                total += tile.Data.Length;
-            }
-
-            return total;
+            return _bytes;
         }
     }
 
@@ -75,16 +74,16 @@ public sealed class TileBatch : IDisposable
 /// <summary>Cuts a cropped field (all levels, one lead time) into pooled tiles.</summary>
 public static class TileBuilder
 {
-    /// <param name="range">The crop, aligned to whole tiles.</param>
     /// <param name="slab">Decoded field values for one lead time (all levels).</param>
-    public static TileBatch Build(CellRange range, FieldSlab slab)
+    public static TileBatch Build(FieldSlab slab)
     {
+        var range = slab.Range;
         TileCodec.EnsureLittleEndian();
         var tny = TileScheme.TileHeight;
         var tnx = TileScheme.TileWidth;
         if (range.Rows < 0 || range.Cols < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(range), "Cell range must not have negative dimensions.");
+            throw new ArgumentOutOfRangeException(nameof(slab), "Cell range must not have negative dimensions.");
         }
 
         var nLevels = slab.LevelCount;
@@ -97,7 +96,7 @@ public static class TileBuilder
             || range.I0 % tny != 0 || range.J0 % tnx != 0
             || range.Rows % tny != 0 || range.Cols % tnx != 0)
         {
-            throw new ArgumentException("Cell range must be non-negative and aligned to whole tiles.", nameof(range));
+            throw new ArgumentException("Cell range must be non-negative and aligned to whole tiles.", nameof(slab));
         }
 
         var expectedCells = checked(range.Rows * range.Cols);
@@ -117,6 +116,8 @@ public static class TileBuilder
         try
         {
             var idx = 0;
+            long bytes = 0;
+            var fallback = 0;
             for (var ty = ty0; ty <= ty1; ty++)
             {
                 for (var tx = tx0; tx <= tx1; tx++)
@@ -127,17 +128,18 @@ public static class TileBuilder
                     var data = buf.AsMemory(offset, tileBytes);
                     if (!TileCodec.TryPack(slab, r0, c0, range.Cols, scratch, data.Span))
                     {
-                        // A single failed level invalidates the entire packed tile.
+                        fallback++;
                         data = new byte[rawBytes];
                         TileCodec.WriteRaw(slab, r0, c0, range.Cols, data.Span);
                     }
 
+                    bytes += data.Length;
                     tiles[idx] = new BuiltTile(ty, tx, nLevels, data);
                     idx++;
                 }
             }
 
-            return new TileBatch(buf, tiles);
+            return new TileBatch(buf, tiles, bytes, fallback);
         }
         catch
         {

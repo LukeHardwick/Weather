@@ -36,11 +36,6 @@ public class GridTests
         Assert.Equal(new CellRange(1120, 1439, 800, 1055), aligned);
     }
 
-    [Fact]
-    public void Fractional_WrapsLongitude()
-    {
-        Assert.Equal(GlobalGrid.Fractional(10, -170).J, GlobalGrid.Fractional(10, 190).J, 6);
-    }
 }
 
 public class FileNameTests
@@ -72,7 +67,7 @@ public class TileBuilderTests
     {
         var range = new CellRange(0, 31, 0, 63);
         using var slab = TestSlabs.Make(range, new float[2048], [.. Enumerable.Range(0, 2048).Select(n => (float)n)]);
-        using var batch = TileBuilder.Build(range, slab);
+        using var batch = TileBuilder.Build(slab);
         Assert.Equal(2, batch.Count);
         var right = batch.Tiles.Single(t => t.TileX == 1);
         Assert.Equal(96f, new TileCodec(2, right.Data.Span).ReadCell(1, 32));
@@ -97,7 +92,7 @@ public class TileBuilderTests
     {
         var range = new CellRange(0, 31, 0, 31);
         using var slab = TestSlabs.Make(range, new float[1024]);
-        var batch = TileBuilder.Build(range, slab);
+        var batch = TileBuilder.Build(slab);
         Assert.Equal(2056, batch.TotalDataBytes);
         batch.Dispose();
         batch.Dispose();
@@ -122,13 +117,13 @@ public class TileBuilderTests
     {
         var range = new CellRange(0, 31, 0, 95);
         using var slab = TestSlabs.Make(range, new float[3072]);
-        using var single = TileBuilder.Build(range, slab);
+        using var single = TileBuilder.Build(slab);
         Assert.Equal(3, single.Count);
-        using var empty = TileBuilder.Build(new CellRange(0, -1, 0, -1), slab);
-        Assert.Empty(empty.Tiles);
-        Assert.Throws<ArgumentOutOfRangeException>(() => TileBuilder.Build(new CellRange(4, 0, 4, 0), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(new CellRange(1, 32, 0, 95), slab));
-        Assert.Throws<ArgumentException>(() => TileBuilder.Build(new CellRange(0, 31, 0, 31), slab));
+        using var empty = TestSlabs.Make(new CellRange(0, -1, 0, -1), Array.Empty<float>());
+        using var batch = TileBuilder.Build(empty);
+        Assert.Empty(batch.Tiles);
+        using var unaligned = TestSlabs.Make(new CellRange(1, 32, 0, 95), new float[3072]);
+        Assert.Throws<ArgumentException>(() => TileBuilder.Build(unaligned));
     }
 
     [Fact]

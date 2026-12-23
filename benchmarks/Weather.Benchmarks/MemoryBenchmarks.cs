@@ -49,7 +49,7 @@ internal static class BlockMemoryProfile
         TileBatch Encode(string path)
         {
             using var slab = NetCdfFieldReader.ReadSlab(path, range);
-            return TileBuilder.Build(range, slab);
+            return TileBuilder.Build(slab);
         }
     }
 }

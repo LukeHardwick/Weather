@@ -78,7 +78,7 @@ Each phase should leave a buildable tree. Update the progress line at the top of
 
 ### 4.5 · Maintainability and simplification
 
-- Centralise lead selection, terrain classification and level count on the field definition. Register validated manifest metadata directly. Name run states, file outcomes, exit codes and batch delegates without changing persisted values.
+- Centralise lead selection, terrain classification and level count on the field definition. Register validated NetCDF headers metadata directly. Name run states, file outcomes, exit codes and batch delegates without changing persisted values.
 - Keep coverage coordination visible in Ingester. Separate revision resolution, run lifecycle, bounded parallel work and maintenance. Share band encoding and writer limits. Apply one ownership rule to writes and uncertain commit checks.
 - Separate CLI reporting and exit precedence. Split verification into publication checks, band loading, tile validation and source comparison. Bring the superseded multi-band fix forward from Phase 5. Check every expected band before reporting a newer owner.
 - Publish a [contributor guide](architecture.md) with the time model, transaction boundaries and change locations. Keep the schema, tile layout, recovery contract and dependencies unchanged.
@@ -105,4 +105,4 @@ Each phase should leave a buildable tree. Update the progress line at the top of
 
 ## Resume after compaction
 
-Start with Phase 5. Read the [architecture](architecture.md), [handoff](handoff.md), [expected keys](global-deterministic-10km.v1.json) and working tree status. Preserve the four input directories. Test verification, UTC audits, retention and restoration only in disposable databases.
+Start with Phase 5. Read the [architecture](architecture.md), [handoff](handoff.md), [expected keys](../src/Weather.Ingest/DatasetDefinition.cs) and working tree status. Preserve the four input directories. Test verification, UTC audits, retention and restoration only in disposable databases.

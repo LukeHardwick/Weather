@@ -57,14 +57,14 @@ public class DecodeBenchmarks
     [Benchmark]
     public long TileBuilder_SingleLevelField_80Tiles()
     {
-        using var batch = TileBuilder.Build(_missionLand, _singleSlab!);
+        using var batch = TileBuilder.Build(_singleSlab!);
         return batch.TotalDataBytes;
     }
 
     [Benchmark]
     public long TileBuilder_PressureField_80Tiles()
     {
-        using var batch = TileBuilder.Build(_missionLand, _pressureSlab!);
+        using var batch = TileBuilder.Build(_pressureSlab!);
         return batch.TotalDataBytes;
     }
 }
