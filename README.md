@@ -77,7 +77,7 @@ cli=src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll
 dotnet "$cli" audit-input data/raw --day 20261202
 # Ingest all four, optionally saving a new report outside the input directory
 dotnet "$cli" ingest data/raw --day 20261202 --report data/day-20261202.json
-dotnet "$cli" verify data/raw --day 20261202 --files 1220
+dotnet "$cli" verify data/raw --day 20261202 --all
 # Load only a selected parameter from the 00Z run
 Ingest__Parameters__0=temperature_at_screen_level dotnet "$cli" ingest data/raw/20261202T0000Z --subset
 # Backfill longer leads from the 00Z run
@@ -88,7 +88,14 @@ Use `--day yyyyMMdd` for an entire UTC reference day. The 24 valid hours end at 
 
 Finish deliveries under a temporary extension and rename them atomically to `.nc`. Keep published files immutable while commands run. Hidden filenames and temporary suffixes such as `.nc.part` are ignored. The reader checks file size and timestamps around validation, hashing and encoding. These checks cannot prevent a producer changing bytes in place while restoring timestamps. Symbolic link inputs are unsupported. Input issues are categorised on stderr. See the exit codes below.
 
-Each command checks NetCDF headers, time bounds, coordinates, levels and missing values and computes SHA-256 over each selected source file. The digest is committed with its field outcome. Identical successful or superseded revisions skip decoding and writes. Verification checks stored values in the sampled files against NetCDF with source zeros normalised to +0. Ingest prints a JSON array of started runs. Use `--report` to also write it to a new file outside the input tree.
+Every command checks directory and filename completeness for its scope first. Verification samples
+up to 40 selected files by default. A positive `--files N` changes the sample size. Only sampled
+files get content, digest and database checks, so unsampled corruption can pass. Preflight counts,
+bytes and timings describe the inspected files. Use `verify --all` for every selected file in
+reference-cycle and ordinal path order. It cannot be combined with `--files`. Ingest and offline
+audit always inspect their full selection.
+
+For the files inspected, each command checks NetCDF headers, time bounds, coordinates, levels and missing values and computes SHA-256 over each selected source file. The digest is committed with its field outcome. Identical successful or superseded revisions skip decoding and writes. Verification checks stored values in the sampled files against NetCDF with source zeros normalised to +0. Ingest prints a JSON array of started runs. Use `--report` to also write it to a new file outside the input tree.
 
 ### What the metadata checks guarantee
 
@@ -189,6 +196,6 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 
 ## Known limitations
 
-* Verification samples files in random order. For superseded forecasts it checks the winning field’s expected bands, ownership and shape. Verify the winner’s source to compare the actual values. Detecting extra coordinates outside the coverage belongs to the planned Phase 5 audit.
+* Verification selects a random sample by default. For superseded forecasts it checks the winning field’s expected bands, ownership and shape. Verify the winner’s source to compare the actual values. Detecting extra coordinates outside the coverage belongs to the planned Phase 5 audit.
 
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.

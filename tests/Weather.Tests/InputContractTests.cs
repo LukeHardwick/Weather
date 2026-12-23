@@ -33,6 +33,39 @@ public sealed class InputContractTests
     }
 
     [Fact]
+    public void SamplingPreservesCompleteExpectationsAndAllIsDeterministic()
+    {
+        var names = Definition.ReferenceHoursUtc.SelectMany(h => Definition.Expected(Start.AddHours(h))).ToArray();
+        var runs = InputPlanner.Plan(names.Reverse(), new(), Day);
+        var sample = InputPlanner.SelectForInspection(runs, 40);
+        Assert.Equal(40, sample.SelectMany(r => r.Files).Distinct().Count());
+        Assert.All(sample, r => Assert.Equal(305, r.Expected.Count));
+        var full = InputPlanner.SelectForInspection(runs, null);
+        Assert.Equal(1220, full.Sum(r => r.Files.Length));
+        Assert.All(full, r => Assert.Equal(r.Expected.Order(StringComparer.Ordinal), r.Files.Select(f => f.Path)));
+        Assert.Equal(full, InputPlanner.SelectForInspection(runs, 1221));
+        Assert.Throws<ArgumentOutOfRangeException>(() => InputPlanner.SelectForInspection(runs, 0));
+    }
+
+    [Fact]
+    public async Task SampleStillRejectsIncompleteDirectoryBeforeOpeningFiles()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            File.Create(Path.Combine(directory.FullName, Definition.Expected(Start).First())).Dispose();
+            var error = await Assert.ThrowsAsync<InputException>(() => InputPlanner.InspectAsync(directory.FullName,
+                new(), new(), 1, TestContext.Current.CancellationToken));
+            Assert.Equal(304, error.Issues.Length);
+            Assert.All(error.Issues, issue => Assert.Equal("missing", issue.Kind));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void DuplicateCannotHideMissingFieldAndUnknownCodeIsReported()
     {
         var missing = DatasetDefinition.FileName(Start, 6, Temperature);
