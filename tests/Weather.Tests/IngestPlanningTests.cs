@@ -187,7 +187,7 @@ public class IngestPlanningTests
         var plan = Assert.Single(InputPlanner.Plan(names, new(), new()));
         var summary = new IngestSummary(plan, 42, 2, 2) { SkippedFiles = 301 };
         var day = new DateOnly(2026, 12, 2);
-        summary.Record(new FileMetric(1, 2, 3, new TileWriteResult(true, 80, 123, 2, 1)), day);
+        summary.Record(new FileMetric(1, 2, 3, new TileWriteResult(true, 80, 123, 2)), day);
         summary.Record(default, day.AddDays(1));
         Assert.Equal(day, Assert.Single(summary.Partitions));
         summary.Fail(database: true);
@@ -196,7 +196,10 @@ public class IngestPlanningTests
         Assert.Equal(1, summary.SupersededFiles);
         Assert.Equal(1, summary.FailedFiles);
         Assert.Equal(1, summary.UnfinishedFiles);
-        Assert.Equal(1, summary.Retries);
+        summary.Uncertain("unknown.nc");
+        Assert.Equal("unknown.nc", Assert.Single(summary.UncertainCommits));
+        Assert.Equal(1, summary.UnfinishedFiles);
+        Assert.Equal(1, summary.FailedFiles);
         Assert.Equal(78, summary.PackedTiles);
         Assert.Equal(2, summary.FallbackTiles);
     }

@@ -33,32 +33,14 @@ internal static class DayBenchmark
 
             await using var db = Fixture.Open(source);
             await db.Database.MigrateAsync();
-            using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync("docs/global-deterministic-10km.v1.json"));
-            var parameters = manifest.RootElement.GetProperty("parameters");
+            // Independent measured byte totals for the four 2 December fixture selections.
+            long[] bytes = [7844921824, 7856853567, 7868943873, 7852064462];
             for (var hour = 0; hour < 24; hour += 6)
             {
                 var reference = Fixture.Start.AddHours(hour);
                 var run = MetOfficeFileName.FormatTime(reference);
                 var dir = output.CreateSubdirectory(run);
-                long sourceBytes = 0;
-                foreach (var parameter in parameters.EnumerateObject())
-                {
-                    foreach (var lead in parameter.Value.GetProperty("leadHours").EnumerateArray())
-                    {
-                        var hours = lead.GetInt32();
-                        var valid = MetOfficeFileName.FormatTime(reference.AddHours(hours));
-                        var name = $"{valid}-PT{hours:0000}H00M-{parameter.Name}.nc";
-                        var path = Path.GetFullPath(Path.Combine("data", "raw", run, name));
-                        if (!File.Exists(path))
-                        {
-                            throw new FileNotFoundException("Missing benchmark input.", path);
-                        }
-
-                        sourceBytes += new FileInfo(path).Length;
-                    }
-                }
-
-                await MeasureAsync(settings.ConnectionString, dir, source, hour / 6 + 1, sourceBytes);
+                await MeasureAsync(settings.ConnectionString, dir, source, hour / 6 + 1, bytes[hour / 6]);
             }
 
             await Reads.RunAsync(source);

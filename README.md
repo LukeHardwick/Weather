@@ -69,7 +69,7 @@ Each run records its full operational manifest in `expected_file`, including whe
 
 ### Input contract
 
-The CLI searches recursively for canonical Met Office filenames. Operational mode checks each discovered reference cycle against the embedded [v1 manifest](docs/global-deterministic-10km.v1.json). A complete drop has 305 exact keys. The raw directory can also hold dynamic analyses and longer forecasts outside leads 1–6. Without a requested day the CLI makes no claim about cycles absent from the directory.
+The CLI searches recursively for canonical Met Office filenames. Operational mode checks each discovered reference cycle against the [v1 schedule](src/Weather.Ingest/DatasetDefinition.cs). A complete drop has 305 exact keys. The raw directory can also hold dynamic analyses and longer forecasts outside leads 1–6. Without a requested day the CLI makes no claim about cycles absent from the directory.
 
 ```sh
 cli=src/Weather.Ingest/bin/Release/net10.0/Weather.Ingest.dll
@@ -90,9 +90,32 @@ Finish deliveries under a temporary extension and rename them atomically to `.nc
 
 Each command checks NetCDF headers, time bounds, coordinates, levels and missing values and computes SHA-256 over each selected source file. The digest is committed with its field outcome. Identical successful or superseded revisions skip decoding and writes. Verification checks stored values in the sampled files against NetCDF with source zeros normalised to +0. Ingest prints a JSON array of started runs. Use `--report` to also write it to a new file outside the input tree.
 
+### What the metadata checks guarantee
+
+The schedule defines the expected codes, leads and interval durations. Each selected file
+must have an intact supported HDF5 envelope, the declared UTC times and bounds, an
+unscaled float32 grid in the expected orientation and supported vertical coordinates.
+Only NaN missing markers are accepted. A selection must agree on descriptive metadata,
+scalar height, missing markers and ordered levels for each code.
+
+The first valid delivery establishes variable name, standard name (or long name), units,
+cell methods, level type and ordered levels for a parameter. Review the provider and first
+delivery carefully. A consistent but semantically wrong name or unit can pass registration.
+Later ingest and verification compare those registered columns, including on corrections.
+The existing schema does not persist scalar heights, secondary names or missing markers.
+Offline audit checks only the selected delivery and cannot compare against registration.
+Neither metadata inspection nor hashing proves that every compressed chunk decodes.
+
 ### Recovery and exit codes
 
-Run the same selection again after an interruption, using a new report path. Provide the original immutable files. Only use `--correct` for reviewed revisions. The next writer for the coverage reconciles interrupted runs with their stored manifests before beginning work. Transactions cover one entire field, including all World bands. Successful acknowledgements request PostgreSQL `synchronous_commit=on`. Use a server with fsync enabled and reliable durable storage. A lost acknowledgement leaves the result uncertain until checked. Transient Npgsql failures permit two retries of the field transaction with 100 and 200 ms delays. A transaction lock serialises checks against any finishing attempt. A final uncertain commit gets a readback before giving up. Remaining errors require operator review and replay.
+Run the same selection again after an interruption, using a new report path. Provide the original immutable files. Only use `--correct` for reviewed revisions. The next writer for the coverage reconciles interrupted runs with their stored manifests before beginning work. Transactions cover one entire field, including all World bands. Successful acknowledgements request PostgreSQL `synchronous_commit=on`. Use a server with fsync enabled and reliable durable storage. A lost acknowledgement leaves the result uncertain until checked. Each field transaction gets one attempt. On database failure the CLI stops admitting
+work and starting cycles, lets active transactions settle and exits 5. Check
+`UncertainCommits` for filenames with an unknown result. They remain unfinished in
+the invocation report and never get a definitive failure record. The retries counter
+has been removed. Rerun the same immutable selection with the original correction
+approval if needed. The next invocation checks the digest again after acquiring the
+field lock in case a previous commit was still finishing. Successful revisions skip
+and the remaining files load. Maintenance failure remains independently recoverable.
 
 | Exit | Meaning |
 |---|---|
@@ -112,7 +135,7 @@ The decoder limit uses a 512 MiB budget for live pixel buffers based on the larg
 
 Run `ConnectionStrings__Weather='' dotnet test -c Release` for unit tests. Use `dotnet test -c Release` with a migrated **disposable** database for the integration suite. Those tests create and remove test rows and partitions.
 
-With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
+With a Release build, Python 3, psql and the real 2 December drops, run `python3 scripts/test-recovery.py`. Point both psql and `ConnectionStrings__Weather` at the same disposable PG17 database with schema creation privileges. Set `PGHOST` to the disposable local PostgreSQL Unix socket directory. The test suppresses the server COMMIT reply after COPY, checks durable tuple versions and replays the interrupted selection. The script creates a unique schema, interrupts only its own CLI workers and removes the schema on exit. It also tests superseded World forecasts using the 00Z T+7 and 06Z T+1 pressure temperature files. It deliberately changes and removes a last-band tile inside its disposable schema.
 
 The Release test runner can also be invoked directly with `dotnet tests/Weather.Tests/bin/Release/net10.0/Weather.Tests.dll`. Check the skipped count when running database tests.
 
@@ -131,7 +154,7 @@ dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- memo
 
 For the full MissionLand fixture use macOS and a **disposable PG17 database** with schema creation privileges. Export `ConnectionStrings__Weather` explicitly. Place the four 2 December 2026 drops in `data/raw/20261202T{00,06,12,18}00Z`. Run `scripts/timed-ingest.sh` from the checkout. It creates a unique schema, applies the application migrations, starts four separate CLI processes and checks two 24-hour series against NetCDF. It drops only its generated schema on normal exit or handled failure. A hard kill can leave that schema behind.
 
-The runner reads the four original directories in place and cross-checks the selected byte totals against the manifest. Logs, summaries and per-start metrics go under `data/bench-artifacts/weather_bench_*/`. Elapsed time includes CLI startup, metadata validation, SHA-256 and freeze. Peak RSS comes from macOS time. Disk bytes include indexes and TOAST for dynamic leaves and static terrain. Payload bytes and fallback counts are cumulative. The runner issues no server-wide checkpoint.
+The runner reads the four original directories in place and cross-checks the selected byte totals against the measured fixture totals. Logs, summaries and per-start metrics go under `data/bench-artifacts/weather_bench_*/`. Elapsed time includes CLI startup, metadata validation, SHA-256 and freeze. Peak RSS comes from macOS time. Disk bytes include indexes and TOAST for dynamic leaves and static terrain. Payload bytes and fallback counts are cumulative. The runner issues no server-wide checkpoint.
 
 The [Phase 2 measurements](docs/operational-day/phase2.csv) include separate metadata and digest timings. The [Phase 1 smoke trial](docs/operational-day/phase1.csv) took 10.10 s across four starts and used 433.04 MiB on PG17.12. This single trial has different preparation and instrumentation from the [historical medians](docs/operational-day/README.md).
 
@@ -146,7 +169,7 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 ## How data is stored
 
 * **Lookup & bookkeeping tables (EF Core):** `dataset`, `grid`, `tile_scheme`, `coverage`, `parameter`, `model_run`,
-  `expected_file`, `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated manifest (batched with
+  `expected_file`, `ingested_file`, `field_availability` and `static_availability`. Missing parameters register from the validated NetCDF headers (batched with
   `ON CONFLICT DO NOTHING`).
 * **Dynamic values (`tile`, binary COPY, partitioned by `valid_time`):** one row per `(coverage_id, parameter_id, valid_time, tile_y, tile_x)`,
   holding every level of a 32×32-cell tile, with `reference_time` stored as provenance. On overlap, **newer `reference_time` wins**
