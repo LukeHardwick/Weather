@@ -20,13 +20,6 @@ public sealed record GlobalGrid(
     public double Lat(int i) => OriginLatitude + i * LatitudeStep;
     public double Lon(int j) => OriginLongitude + j * LongitudeStep;
 
-    /// <summary>Fractional row/column of a lat/lon. Longitude is wrapped into [-180, 180).</summary>
-    public (double I, double J) Fractional(double lat, double lon)
-    {
-        lon = ((lon + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
-        return ((lat - OriginLatitude) / LatitudeStep, (lon - OriginLongitude) / LongitudeStep);
-    }
-
     /// <summary>Inclusive index range of cell centres inside a lat/lon box (no date-line wrapping).</summary>
     public CellRange RangeFor(BoundingBox box)
     {

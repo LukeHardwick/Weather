@@ -55,7 +55,7 @@ internal sealed class FileProcessor(TileStore store)
         TileBatch EncodeBand(FieldSlab slab)
         {
             encode.Start();
-            var batch = TileBuilder.Build(layout.Scheme, slab.Range, slab);
+            var batch = TileBuilder.Build(layout.Scheme, slab);
             encode.Stop();
             return batch;
         }

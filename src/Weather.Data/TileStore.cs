@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
 using Npgsql;
 using NpgsqlTypes;
 using Weather.Core;
@@ -31,20 +30,27 @@ public readonly record struct TileWriteResult(bool Written, int Tiles, long Byte
 /// that use PostgreSQL features outside EF Core (advisory locks, partition creation, atomic binary COPY
 /// transactions, newer-run-wins checks, upsert, VACUUM).
 /// </summary>
-public sealed partial class TileStore(NpgsqlDataSource dataSource)
+public sealed class TileStore(NpgsqlDataSource dataSource)
 {
     private const int CoverageLockNamespace = 1;
 
     // Leave one connection for the coverage lock. Metadata work runs outside the COPY loop.
-    public int WriterLimit
+    public int WriterLimit { get; } = GetWriterLimit(dataSource);
+
+    private static int GetWriterLimit(NpgsqlDataSource source)
     {
-        get
+        var pool = new NpgsqlConnectionStringBuilder(source.ConnectionString);
+        if (!pool.Pooling)
         {
-            var pool = new NpgsqlConnectionStringBuilder(dataSource.ConnectionString);
-            return !pool.Pooling ? 4 : pool.MaxPoolSize < 2
-                ? throw new InvalidOperationException("Ingest requires at least two database connections.")
-                : Math.Min(4, pool.MaxPoolSize - 1);
+            return 4;
         }
+
+        if (pool.MaxPoolSize < 2)
+        {
+            throw new InvalidOperationException("Ingest requires at least two database connections.");
+        }
+
+        return Math.Min(4, pool.MaxPoolSize - 1);
     }
 
     private const string UpsertFileSql = """
@@ -62,17 +68,16 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         ON CONFLICT (dataset_id, code) DO NOTHING
         """;
 
-    [GeneratedRegex(@"^tile_\d{8}$")]
-    private static partial Regex PartitionNamePattern();
-
     /// <summary>Formats the daily partition table name (<c>tile_YYYYMMDD</c>) matching <c>ensure_tile_partition()</c>.</summary>
     public static string PartitionNameFor(DateTime timestamp)
     {
         var utc = timestamp.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(timestamp, DateTimeKind.Utc)
             : timestamp.ToUniversalTime();
-        return string.Create(CultureInfo.InvariantCulture, $"tile_{utc:yyyyMMdd}");
+        return PartitionNameFor(DateOnly.FromDateTime(utc));
     }
+
+    public static string PartitionNameFor(DateOnly day) => string.Create(CultureInfo.InvariantCulture, $"tile_{day:yyyyMMdd}");
 
     /// <summary>
     /// Acquires a transaction-scoped PostgreSQL advisory lock in the coverage lock namespace.
@@ -178,13 +183,9 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task FreezePartitionAsync(string partition, CancellationToken ct = default)
+    public async Task FreezePartitionAsync(DateOnly day, CancellationToken ct = default)
     {
-        if (!PartitionNamePattern().IsMatch(partition))
-        {
-            throw new ArgumentException($"Invalid tile partition name '{partition}'.", nameof(partition));
-        }
-
+        var partition = PartitionNameFor(day);
         await using var conn = await dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand($"VACUUM (FREEZE, ANALYZE) {partition}", conn)
         {
@@ -310,12 +311,9 @@ public sealed partial class TileStore(NpgsqlDataSource dataSource)
                     }
 
                     levels = tile.LevelCount;
-                    if (tile.Data.Length != levels * TileCodec.BlockBytes)
-                    {
-                        fallback++;
-                    }
                 }
 
+                fallback += batch.FallbackCount;
                 tiles += batch.Count;
                 bytes += batch.TotalDataBytes;
                 if (isStatic)

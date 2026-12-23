@@ -163,8 +163,8 @@ public sealed class PartitionTests : IAsyncLifetime
 
         using var slabA = TestSlabs.Make(range, fieldA);
         using var slabB = TestSlabs.Make(range, fieldB);
-        using var batchA = TileBuilder.Build(scheme, range, slabA);
-        using var batchB = TileBuilder.Build(scheme, range, slabB);
+        using var batchA = TileBuilder.Build(scheme, slabA);
+        using var batchB = TileBuilder.Build(scheme, slabB);
 
         var refTime = new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var validTime = new DateTime(2099, 1, 1, 2, 0, 0, DateTimeKind.Utc);
@@ -233,9 +233,9 @@ public sealed class PartitionTests : IAsyncLifetime
         var scheme = TileScheme.Default;
         var range = new CellRange(0, 31, 0, 63);
         using var slab1 = TestSlabs.Make(range, new float[2048]);
-        using var batch1 = TileBuilder.Build(scheme, range, slab1);
+        using var batch1 = TileBuilder.Build(scheme, slab1);
         using var slab2 = TestSlabs.Make(range, MixedField());
-        using var batch2 = TileBuilder.Build(scheme, range, slab2);
+        using var batch2 = TileBuilder.Build(scheme, slab2);
 
         var first = await store.WriteDynamicFileAsync(
             new TileFileWrite(olderRunId, "older.nc", 16, CoverageId: 1, ParameterId: paramId, olderRef, TestDigest, validTime), batch1, ct);
@@ -301,7 +301,7 @@ public sealed class PartitionTests : IAsyncLifetime
 
         var range = new CellRange(0, 31, 0, 63);
         using var slab = TestSlabs.Make(range, MixedField());
-        using var batch = TileBuilder.Build(TileScheme.Default, range, slab);
+        using var batch = TileBuilder.Build(TileScheme.Default, slab);
 
         var first = await store.WriteStaticFileAsync(
             new TileFileWrite(run1Id, "orog-00z.nc", 16, CoverageId: 1, paramId, run1Ref, TestDigest),

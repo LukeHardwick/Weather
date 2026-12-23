@@ -20,7 +20,7 @@ public sealed class TileCodecTests
         tiny[2] = -float.Epsilon;
         float[][] source = [codes, tiny, Enumerable.Repeat(-3.5f, 1024).ToArray(), new float[1024]];
         using var slab = TestSlabs.Make(Range, source);
-        using var batch = TileBuilder.Build(Scheme, Range, slab);
+        using var batch = TileBuilder.Build(Scheme, slab);
         var data = Assert.Single(batch.Tiles).Data.Span;
         Assert.Equal(4 * 2056, data.Length);
         Assert.Equal(0, BitConverter.ToInt32(data));
@@ -51,7 +51,7 @@ public sealed class TileCodecTests
         }
 
         using var slab = TestSlabs.Make(Range, first, last);
-        using var batch = TileBuilder.Build(Scheme, Range, slab);
+        using var batch = TileBuilder.Build(Scheme, slab);
         var data = Assert.Single(batch.Tiles).Data.Span;
         Assert.Equal(8192, data.Length);
         Assert.Equal(0, BitConverter.ToInt32(data[4..]));
@@ -105,8 +105,9 @@ public sealed class TileCodecTests
         var values = new float[2048];
         values[32] = float.NaN;
         using var slab = TestSlabs.Make(range, values);
-        using var batch = TileBuilder.Build(Scheme, range, slab);
+        using var batch = TileBuilder.Build(Scheme, slab);
         Assert.Equal(2056 + 4096, batch.TotalDataBytes);
+        Assert.Equal(1, batch.FallbackCount);
         Assert.Equal(2056, batch.Tiles[0].Data.Length);
         Assert.Equal(4096, batch.Tiles[1].Data.Length);
         batch.Dispose();

@@ -34,11 +34,11 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
     public string Status { get; set; } = "unknown";
     public string? Error { get; set; }
 
-    internal System.Collections.Concurrent.ConcurrentDictionary<string, byte> Partitions { get; } = new(StringComparer.Ordinal);
+    internal HashSet<DateOnly> Partitions { get; } = [];
 
     private readonly Lock _gate = new();
 
-    public int Record(FileMetric metric)
+    public int Record(FileMetric metric, DateOnly? dynamicDay = null)
     {
         lock (_gate)
         {
@@ -46,6 +46,10 @@ internal sealed class IngestSummary(RunPlan run, long sourceBytes, int concurren
             if (result.Written)
             {
                 WrittenFiles++;
+                if (dynamicDay is { } day)
+                {
+                    Partitions.Add(day);
+                }
             }
             else
             {

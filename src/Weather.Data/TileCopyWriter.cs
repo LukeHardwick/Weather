@@ -52,20 +52,6 @@ public static class TileCopyWriter
         }
     }
 
-    /// <summary>Streams pooled <see cref="TileBatch"/> tiles into the <c>static_tile</c> table.</summary>
-    public static async Task<ulong> CopyStaticAsync(
-        NpgsqlConnection conn,
-        short coverageId,
-        short parameterId,
-        DateTime referenceTime,
-        TileBatch batch,
-        CancellationToken ct = default)
-    {
-        await using var importer = await BeginStaticCopyAsync(conn, ct);
-        await WriteStaticBatchAsync(importer, coverageId, parameterId, referenceTime, batch, ct);
-        return await importer.CompleteAsync(ct);
-    }
-
     public static Task<NpgsqlBinaryImporter> BeginStaticCopyAsync(NpgsqlConnection conn, CancellationToken ct = default) =>
         conn.BeginBinaryImportAsync(
             "COPY static_tile (coverage_id, parameter_id, tile_y, tile_x, level_count, reference_time, data) FROM STDIN (FORMAT BINARY)", ct);
