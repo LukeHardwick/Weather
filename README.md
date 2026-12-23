@@ -38,7 +38,35 @@ Install the .NET 10 SDK. Choose **one** database setup below, then continue with
 3. Under the server, right-click **Login/Group Roles → Create → Login/Group Role**. Set **General → Name** to `weather`, choose a separate password under **Definition**, then set **Privileges → Can login?** to **Yes**. Leave the other privileges off and save the [role](https://www.pgadmin.org/docs/pgadmin4/latest/role_dialog.html).
 4. Right-click **Databases → Create → Database**. On **General**, set **Database** to `weather` and **Owner** to `weather`, then [save the database](https://www.pgadmin.org/docs/pgadmin4/latest/database_dialog.html). This lets Weather create its tables and daily partitions without superuser privileges.
 
-Use the `weather` password below. If you chose a different port, change it in the connection string too.
+Use the `weather` password in [Configuration](#configuration). If you chose a different port, change it in the connection string too.
+
+#### Optional PostgreSQL tuning
+
+To match the [Docker Compose settings](docker-compose.yml) on a dedicated Windows development server, follow the steps below. Weather also runs with the standard PostgreSQL settings. [`ALTER SYSTEM`](https://www.postgresql.org/docs/17/sql-altersystem.html) affects **every database on the instance**. Check that you have room for a 1 GB shared buffer pool and extra WAL files before applying these values.
+
+In pgAdmin, connect as `postgres`, right-click the **postgres** database and open **Query Tool**. Run this query and save the current values so you can restore them later.
+
+```sql
+SELECT name, current_setting(name) AS active_value, pending_restart
+FROM pg_settings
+WHERE name IN ('shared_buffers', 'max_wal_size', 'default_toast_compression',
+               'wal_compression', 'checkpoint_timeout')
+ORDER BY name;
+```
+
+Enable **Auto commit** in the [Query Tool toolbar](https://www.pgadmin.org/docs/pgadmin4/latest/query_tool_toolbar.html). Paste the following SQL, then highlight and execute **one statement at a time**. PostgreSQL rejects `ALTER SYSTEM` inside a transaction.
+
+```sql
+ALTER SYSTEM SET shared_buffers = '1GB';
+ALTER SYSTEM SET max_wal_size = '4GB';
+ALTER SYSTEM SET default_toast_compression = 'lz4';
+ALTER SYSTEM SET wal_compression = 'lz4';
+ALTER SYSTEM SET checkpoint_timeout = '15min';
+```
+
+Changing `shared_buffers` requires a server restart, which disconnects all clients. When it is safe to interrupt the instance, press **Win+R**, enter `services.msc` and press **Enter**. Right-click the PostgreSQL 17 service for this instance and choose **Restart**.
+
+Reconnect in pgAdmin and rerun the query above. All five active values should match the SQL settings and every `pending_restart` should be `false`. Continue with [Configuration](#configuration).
 
 ### Optional alternative with Docker Compose
 
