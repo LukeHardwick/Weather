@@ -186,7 +186,7 @@ public class IngestPlanningTests
         var plan = Assert.Single(InputPlanner.Plan(names, new(), new()));
         var summary = new IngestSummary(plan, 42, 2, 2) { SkippedFiles = 301 };
         var day = new DateOnly(2026, 12, 2);
-        summary.Record(new FileMetric(1, 2, 3, new TileWriteResult(true, 80, 123, 2)), day);
+        summary.Record(new TileWriteResult(true, 80, 123, 2), day);
         summary.Record(default, day.AddDays(1));
         Assert.Equal(day, Assert.Single(summary.Partitions));
         summary.Fail(database: true);

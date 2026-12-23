@@ -136,7 +136,10 @@ and the remaining files load. Maintenance failure remains independently recovera
 | 8 | Committed data retained. Check and rerun maintenance on the listed partitions |
 | 130 | Cancelled. Replay to reconcile progress |
 
-`DiscoveredFiles` includes recognised files outside the selection. `Files` counts selected files. Skipped, written, superseded, failed and unfinished counts describe this invocation. `Status` describes the persisted manifest, so a failed correction may leave a previously complete run intact. Check the exit code and `Error` as well. Latest valid and reference times are coverage-wide dynamic maxima at run finalisation. Preflight times print separately. `WallSeconds` covers run processing, with shared partition maintenance charged once to the last run touching each partition in `FreezeMs`. An abrupt kill may produce no report.
+`DiscoveredFiles` includes recognised files outside the selection. `Files` counts selected files. Skipped, written, superseded, failed and unfinished counts describe this invocation. `Status` describes the persisted manifest, so a failed correction may leave a previously complete run intact. Check the exit code and `Error` as well. Read current publication times from `field_availability`. The report omits
+`LatestValidTime`, `LatestReferenceTime` and per-file timing totals
+(`ReadMsTotal`, `EncodeMsTotal`, `DbMsTotal`). Enable
+`Logging__LogLevel__Weather=Debug` for per-file progress. Preflight times print separately. `WallSeconds` covers run processing, with shared partition maintenance charged once to the last run touching each partition in `FreezeMs`. An abrupt kill may produce no report.
 
 The decoder limit uses a 512 MiB budget for live pixel buffers based on the largest selected level count and band, including pooled slab and packed buffer rounding plus all-raw exceptions. Libraries, pool retention and runtime overhead add to RSS. Writers are capped at four and leave one connection for the coverage lock. Configure at least two pool connections. World uses aligned bands and can run fewer workers.
 
@@ -152,11 +155,10 @@ The Release test runner can also be invoked directly with `dotnet tests/Weather.
 
 [Phase 4 trials](docs/operational-day/phase4.csv) compare the Phase 3 writer, the same writer with synchronous commits enabled and the final Phase 4 build. See the [handoff](docs/handoff.md) for methodology and results.
 
-Build Release first. The CPU and allocation benchmarks use `data/samples` or an absolute `Benchmarks__SamplesDir` containing pressure temperature, pressure wind direction and screen temperature files.
+Build Release first. The CPU and allocation benchmarks use `data/samples` or an absolute `Benchmarks__SamplesDir` containing pressure temperature and screen temperature files. Measure peak RSS with the real four-start benchmark below. The simulated memory-profile command has been retired.
 
 ```sh
 dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- --filter '*'
-dotnet run --no-build -c Release --project benchmarks/Weather.Benchmarks -- memory-profile
 ```
 
 For the full MissionLand fixture use macOS and a **disposable PG17 database** with schema creation privileges. Export `ConnectionStrings__Weather` explicitly. Place the four 2 December 2026 drops in `data/raw/20261202T{00,06,12,18}00Z`. Run `scripts/timed-ingest.sh` from the checkout. It creates a unique schema, applies the application migrations, starts four separate CLI processes and checks two 24-hour series against NetCDF. It drops only its generated schema on normal exit or handled failure. A hard kill can leave that schema behind.
