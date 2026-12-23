@@ -44,6 +44,10 @@ internal sealed partial class Ingester(
             var summary = new IngestSummary(work.Input.Plan, work.Input.SourceBytes, budget.Decoders, budget.Writers);
             Summaries.Add(summary);
             await IngestRunAsync(db, layout, work, parameters, summary, ct);
+            if (summary.Error == "database")
+            {
+                break;
+            }
         }
 
         if (_options.FreezeAfterLoad)
@@ -242,14 +246,26 @@ internal sealed partial class Ingester(
         var largestFirst = pending.OrderByDescending(item => item.Revision.Stamp.Length);
 
         using var dbWriters = new SemaphoreSlim(summary.Writers);
-        var options = new ParallelOptions { MaxDegreeOfParallelism = summary.Concurrency, CancellationToken = ct };
-        await Parallel.ForEachAsync(largestFirst, options, async (item, token) =>
+        // Stop admitting new work on database failure. Only caller cancellation interrupts active transactions.
+        using var scheduling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = summary.Concurrency, CancellationToken = scheduling.Token };
+        try
+        {
+            await Parallel.ForEachAsync(largestFirst, options, ProcessAsync);
+            ct.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (scheduling.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // A worker has recorded the database error. Finalise from durable outcomes.
+        }
+
+        async ValueTask ProcessAsync(ValidatedFile item, CancellationToken token)
         {
             var file = item.File;
             var dbTime = new Stopwatch();
             try
             {
-                var m = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, dbTime, token);
+                var m = await _processor.ProcessFileAsync(item, run, layout, parameters[file.ParameterCode], dbWriters, dbTime, token, ct);
                 if (m.Result.Written && !item.Definition.IsStatic)
                 {
                     summary.Partitions.TryAdd(TileStore.PartitionNameFor(file.ValidTime), 0);
@@ -258,15 +274,27 @@ internal sealed partial class Ingester(
                 var fileDone = summary.Record(m);
                 LogFileDone(fileDone, pending.Count, file.ParameterCode, file.LeadMinutes, m.ReadMs, m.EncodeMs, m.DbMs, m.Result.Tiles);
             }
+            catch (UncertainCommitException)
+            {
+                summary.Uncertain(Path.GetFileName(file.Path));
+                LogUncertain(Path.GetFileName(file.Path));
+                await scheduling.CancelAsync();
+            }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 dbTime.Stop();
-                token.ThrowIfCancellationRequested();
-                summary.Fail(ex is Npgsql.NpgsqlException or TimeoutException);
+                ct.ThrowIfCancellationRequested();
+                var database = ex is Npgsql.NpgsqlException or TimeoutException;
+                summary.Fail(database);
+                if (database)
+                {
+                    await scheduling.CancelAsync();
+                }
+
                 LogFileFailed(ex.GetType().Name, file.ParameterCode, file.LeadMinutes, dbTime.ElapsedMilliseconds);
                 await RecordFailureAsync(run.Id, file, item.Revision.Stamp.Length, ex.GetType().Name);
             }
-        });
+        }
     }
 
     private static async Task ReconcileAsync(WeatherDbContext db, ModelRun run, CancellationToken ct)
@@ -354,6 +382,9 @@ internal sealed partial class Ingester(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "{Reason} failed {Parameter} T+{LeadMinutes}m (db {DbMs} ms)")]
     private partial void LogFileFailed(string reason, string parameter, int leadMinutes, long dbMs);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Commit uncertain for {File}. Replay the unchanged selection.")]
+    private partial void LogUncertain(string file);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Could not record a failed file in ingested_file")]
     private partial void LogFailureNotRecorded();

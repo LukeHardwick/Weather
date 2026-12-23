@@ -8,26 +8,27 @@ internal sealed class FileProcessor(TileStore store)
 {
     internal async Task<FileMetric> ProcessFileAsync(
         ValidatedFile item, ModelRun run, CoverageLayout layout, short parameterId,
-        SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken ct)
+        SemaphoreSlim dbWriters, Stopwatch dbTime, CancellationToken scheduling, CancellationToken ct)
     {
-        var (file, field, revision) = item;
+        var (file, field, revision, correct) = item;
         var target = new TileFileWrite(run.Id, Path.GetFileName(file.Path), revision.Stamp.Length,
-            layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds);
+            layout.Coverage.Id, parameterId, run.ReferenceTime, revision.Sha256, file.ValidTime, field.IntervalSeconds, correct);
         var bands = layout.Scheme.SplitBands(layout.Range, field.LevelCount);
         var read = new Stopwatch();
         var encode = new Stopwatch();
         revision.Stamp.Check(file.Path);
 
         // Predecode small forecasts before taking a writer slot. Check terrain ownership before decoding.
-        using var prepared = !field.IsStatic && bands.Count == 1 ? await Task.Run(Prepare, ct) : null;
-        await dbWriters.WaitAsync(ct);
+        using var prepared = !field.IsStatic && bands.Count == 1 ? await Task.Run(Prepare, scheduling) : null;
+        await dbWriters.WaitAsync(scheduling);
         try
         {
+            scheduling.ThrowIfCancellationRequested();
             dbTime.Start();
             revision.Stamp.Check(file.Path);
             var result = field.IsStatic
-                ? await store.WriteStaticFileAsync(target, StreamBandsAsync, ct)
-                : await store.WriteDynamicFileAsync(target, StreamBandsAsync, ct);
+                ? await store.WriteStaticFileAsync(target, ReadBatches, ct)
+                : await store.WriteDynamicFileAsync(target, ReadBatches, ct);
             dbTime.Stop();
             var decodeMs = read.ElapsedMilliseconds + encode.ElapsedMilliseconds;
             var dbMs = dbTime.ElapsedMilliseconds - (prepared is null ? decodeMs : 0);
@@ -54,15 +55,15 @@ internal sealed class FileProcessor(TileStore store)
             return batch;
         }
 
-        async Task StreamBandsAsync(WriteBatchAsync writeBatch, CancellationToken token)
+        IEnumerable<TileBatch> ReadBatches(CancellationToken token)
         {
             if (prepared is not null)
             {
-                await writeBatch(prepared, token);
-                return;
+                yield return prepared;
+                yield break;
             }
 
-            // Reopen on each attempt. Never keep more than one World band alive.
+            // Never keep more than one World band alive.
             using var nc = NetCdfFieldReader.Open(file.Path);
             foreach (var band in bands)
             {
@@ -72,7 +73,7 @@ internal sealed class FileProcessor(TileStore store)
                 read.Stop();
                 // Return both buffers after COPY so the continuation can reuse them for its next band.
                 using var batch = EncodeBand(slab);
-                await writeBatch(batch, token);
+                yield return batch;
             }
 
             revision.Stamp.Check(file.Path);

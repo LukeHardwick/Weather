@@ -55,7 +55,7 @@ internal sealed record SourceRevision(FileStamp Stamp, string Sha256)
     }
 }
 
-internal sealed record ValidatedFile(MetOfficeFileName File, FieldDefinition Definition, SourceRevision Revision);
+internal sealed record ValidatedFile(MetOfficeFileName File, FieldDefinition Definition, SourceRevision Revision, bool Correct);
 internal sealed record ValidatedRun(RunPlan Plan, ImmutableArray<ValidatedFile> Files)
 {
     public long SourceBytes => Files.Sum(f => f.Revision.Stamp.Length);
@@ -243,7 +243,7 @@ internal static class InputPlanner
                 256 * 1024, FileOptions.SequentialScan);
             var hash = await SHA256.HashDataAsync(stream, token);
             stamp.Check(file.Path);
-            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)));
+            validated[index] = new(file, Definition.Parameters[file.ParameterCode], new(stamp, Convert.ToHexString(hash)), scope.Correct);
         }
 
         async Task InspectFilesAsync(Func<int, CancellationToken, ValueTask> inspect)

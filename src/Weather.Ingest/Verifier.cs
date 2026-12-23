@@ -36,7 +36,7 @@ public sealed partial class Verifier(IDbContextFactory<WeatherDbContext> dbFacto
         }
 
         var allOk = true;
-        foreach (var (f, field, revision) in files)
+        foreach (var (f, field, revision, _) in files)
         {
             var name = Path.GetFileName(f.Path);
             if (!runs.TryGetValue(f.ReferenceTime, out var run) || (run.Status != RunStatus.Complete && !(subset && run.Status == RunStatus.Partial)))
