@@ -89,10 +89,12 @@ internal readonly record struct WorkerBudget(int Decoders, int Writers)
 
     internal static WorkerBudget ForBand(CellRange band, int levels, int requested, int writerLimit)
     {
-        // Budget live pixel buffers, including ArrayPool rounding and an all-raw fallback.
-        var bytes = (long)band.Rows * band.Cols * levels * sizeof(float);
-        var packed = bytes / (TileScheme.Cells * sizeof(float)) * TileCodec.BlockBytes;
-        var workers = Math.Max(1, (int)((512L << 20) / (3 * bytes + 2 * packed)));
+        const long PixelBufferBudget = 512L * 1024 * 1024;
+        var rawBytes = (long)band.Rows * band.Cols * levels * sizeof(float);
+        var packedBytes = rawBytes / (TileScheme.Cells * sizeof(float)) * TileCodec.BlockBytes;
+        // Allow up to twice each pooled buffer for bucket rounding, plus a full raw fallback.
+        var bytesPerWorker = 2 * (rawBytes + packedBytes) + rawBytes;
+        var workers = Math.Max(1, (int)(PixelBufferBudget / bytesPerWorker));
         var decoders = Math.Min(workers, requested);
         return new(decoders, Math.Min(decoders, writerLimit));
     }

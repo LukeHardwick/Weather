@@ -50,7 +50,8 @@ public class DecodeBenchmarks
     [Benchmark]
     public int PureHdf_ReadWholeWorld_SingleLevelFile()
     {
-        using var slab = NetCdfFieldReader.ReadSlab(_singleFile, new CellRange(0, 1919, 0, 2559));
+        var world = new CellRange(0, GlobalGrid.LatitudeCount - 1, 0, GlobalGrid.LongitudeCount - 1);
+        using var slab = NetCdfFieldReader.ReadSlab(_singleFile, world);
         return slab.LevelCount;
     }
 

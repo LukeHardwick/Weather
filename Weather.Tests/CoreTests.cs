@@ -24,6 +24,16 @@ internal static class TestSlabs
 public class GridTests
 {
     [Fact]
+    public void GridMatchesFirstAndLastCellCentresInMetOfficeFiles()
+    {
+        // Independent axis endpoints from the 2 December 2026 pressure-level temperature file.
+        Assert.Equal(-179.9296875, GlobalGrid.Lon(0));
+        Assert.Equal(179.9296875, GlobalGrid.Lon(2559));
+        Assert.Equal(-89.953125, GlobalGrid.Lat(0));
+        Assert.Equal(89.953125, GlobalGrid.Lat(1919));
+    }
+
+    [Fact]
     public void MissionLand_MapsToExpectedCells()
     {
         var cellRange = GlobalGrid.RangeFor(BoundingBox.MissionLand);

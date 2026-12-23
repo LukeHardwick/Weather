@@ -8,7 +8,9 @@ namespace Weather.ReadBenchmarks;
 
 internal static class Flight
 {
-    private const int Requests = 180;
+    private const int RefreshSeconds = 30;
+    private const int FlightMinutes = 90;
+    private const int Requests = FlightMinutes * 60 / RefreshSeconds;
     private static readonly string[] Codes = ["temperature_on_pressure_levels", "relative_humidity_on_pressure_levels",
         "wind_speed_on_pressure_levels", "wind_direction_on_pressure_levels"];
     private static readonly float[] PressuresPa = [25000, 30000];
@@ -39,13 +41,20 @@ internal static class Flight
     private static Frame Route(int refreshIndex)
     {
         const double Latitude = 30;
-        const double KmPerDegree = 111.195;
+        const double StartLongitude = -57;
+        const double HalfBoxKm = 100d / 2;
+        const double CruiseKnots = 450;
+        const double KmPerNauticalMile = 1.852;
+        const double KmPerDegree = 111.195; // Spherical approximation at the equator.
         var kmPerDegreeLongitude = KmPerDegree * Math.Cos(Latitude * Math.PI / 180);
-        var distanceKm = refreshIndex * 30d / 3600 * 450 * 1.852;
-        var longitude = -57 + distanceKm / kmPerDegreeLongitude;
-        var box = new BoundingBox(Latitude - 50 / KmPerDegree, Latitude + 50 / KmPerDegree,
-            longitude - 50 / kmPerDegreeLongitude, longitude + 50 / kmPerDegreeLongitude);
-        var firstForecastHour = Fixture.Start.AddHours(5 + (15 + refreshIndex / 2) / 60);
+        var elapsed = TimeSpan.FromSeconds(refreshIndex * RefreshSeconds);
+        var distanceKm = elapsed.TotalHours * CruiseKnots * KmPerNauticalMile;
+        var longitude = StartLongitude + distanceKm / kmPerDegreeLongitude;
+        var box = new BoundingBox(Latitude - HalfBoxKm / KmPerDegree, Latitude + HalfBoxKm / KmPerDegree,
+            longitude - HalfBoxKm / kmPerDegreeLongitude, longitude + HalfBoxKm / kmPerDegreeLongitude);
+        // Start at 05:15 UTC so the flight crosses the 06Z forecast boundary.
+        var timeOfDay = new TimeSpan(5, 15, 0) + elapsed;
+        var firstForecastHour = Fixture.Start.AddHours(Math.Floor(timeOfDay.TotalHours));
         return new(GlobalGrid.RangeFor(box), firstForecastHour);
     }
 
@@ -56,9 +65,11 @@ internal static class Flight
         var result = new Dictionary<(short, DateTime, int), float[]>();
         foreach (var field in fields)
         {
+            // The two bracketing hours change from 05Z/06Z to 06Z/07Z during the flight.
             for (var hour = 5; hour <= 7; hour++)
             {
                 var validTime = Fixture.Start.AddHours(hour);
+                // The 06Z field is the last lead of the 00Z run. The 07Z field starts the next run.
                 var leadHours = (hour - 1) % 6 + 1;
                 var cycle = MetOfficeFileName.FormatTime(validTime.AddHours(-leadHours));
                 var name = $"{MetOfficeFileName.FormatTime(validTime)}-PT{leadHours:0000}H00M-{field.Code}.nc";
