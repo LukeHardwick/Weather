@@ -201,3 +201,20 @@ versions in `Directory.Packages.props`. Style lives in `.editorconfig`: file-sco
 * Verification selects a random sample by default. For superseded forecasts it checks the winning field’s expected bands, ownership and shape. Verify the winner’s source to compare the actual values. Detecting extra coordinates outside the coverage belongs to the planned Phase 5 audit.
 
 * The pressure-level `flag` variable (point below the model surface) is not stored; values there are the model's extrapolations.
+
+### Moving aircraft benchmark
+
+Run `dotnet run -c Release --no-build --project benchmarks/Weather.ReadBenchmarks -- --flight`
+against the populated four-run schema with the original files in `data/raw`. One aircraft
+travels east at 450 kt from 30°N, 57°W. The benchmark replays 180 requests at 30-second
+simulated intervals from 05:15 UTC. Each request covers a 100 × 100 km box using a
+local spherical approximation and grid cell centres. It fetches the two surrounding
+hours of temperature, relative humidity, wind speed and wind direction at 250 and
+300 hPa. This crosses tile and forecast boundaries.
+
+Both modes issue one SQL query per refresh. The second retains only the last box's
+decoded tiles. It rechecks publication ownership and source digests on every query.
+A changed source or new tile requires the entire encoded column. The benchmark
+counts tile payload bytes only. Latencies include the database, decoding and box
+assembly on an open connection. They exclude connection setup, HTTP, interpolation,
+one warmup and the independent bitwise comparison of every returned value to NetCDF.
